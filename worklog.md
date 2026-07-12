@@ -43,3 +43,26 @@ Stage Summary:
 - Full runtime model switching works - picker in header, per-message model selection
 - 6 models available in simulation mode, live Ollama models when connected
 - Lint clean, browser verified
+---
+Task ID: 1
+Agent: main
+Task: Rewrite project as a simplified debug-friendly SLM agent prototype
+
+Work Log:
+- Created src/lib/tools.ts — 3 tools (weather, search, math) with Zod, flat registry, no MCP abstraction
+- Created src/lib/ollama.ts — thin Ollama REST client (checkHealth, listModels, chat, chatStream), zero simulation
+- Created src/lib/pipeline.ts — 4-step Tool-RAG pipeline with console.log debug at every step, yields debug events via SSE
+- Rewrote src/app/api/chat/route.ts — POST SSE endpoint streaming debug/token/done events, validates baseUrl
+- Created src/app/api/models/route.ts — GET endpoint proxying Ollama /api/tags with health check
+- Rewrote src/app/page.tsx — lean debug UI: connection bar, model picker, chat with collapsible Pipeline Debug panels showing raw LLM I/O at each step
+- Simplified src/app/layout.tsx — removed Toaster, minimal metadata
+- Simplified src/app/globals.css — removed custom animations and scrollbar styles
+- Deleted old files: mcp-server.ts, llm-client.ts, agent-pipeline.ts
+
+Stage Summary:
+- Prototype is ~1080 lines of core code (down from ~2260), 52% reduction
+- No simulation mode — if Ollama isn't reachable, clear error is shown
+- Every pipeline step logs to server console with [PIPELINE] prefix
+- UI shows expandable debug cards with raw system/user prompts and LLM output at each step
+- Security: URL validation (http/https only), Zod input validation on all tools, input sanitization on math tool
+- Lint passes with 0 errors, page renders correctly
