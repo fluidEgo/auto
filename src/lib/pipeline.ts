@@ -19,6 +19,7 @@ import {
   runTool,
   toolNames,
 } from "./tools";
+import { z } from "zod";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -497,6 +498,3 @@ export async function* runPipeline(
     };
   }
 }
-
-// Need z import for the extraction fallback
-import { z as zod } from "zod";

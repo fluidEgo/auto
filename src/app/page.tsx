@@ -503,7 +503,7 @@ export default function Home() {
             )}
             {connStatus === "connected" && (
               <span className="text-gray-400">
-                Tools: get_weather · search_kb · calculate_math
+                Tools: web_search · fetch_url · weather · code · math · files
               </span>
             )}
             {connStatus === "error" && (
@@ -528,8 +528,10 @@ export default function Home() {
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
                   {[
                     "What's the weather in Tokyo?",
+                    "Search the web for latest AI news",
                     "Calculate 2^10 + sqrt(144)",
-                    "Search for Tool-RAG architecture",
+                    "List files in src/lib",
+                    "Run Python: print([x**2 for x in range(10)])",
                   ].map((q) => (
                     <button
                       key={q}

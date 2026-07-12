@@ -31,7 +31,15 @@ export async function GET(request: Request) {
         name: m.name,
         size: m.size ? `${(m.size / 1e9).toFixed(1)}B` : undefined,
       })),
-      toolNames: ["get_weather", "search_knowledge_base", "calculate_math"],
+      toolNames: [
+        "web_search",
+        "fetch_url",
+        "get_weather",
+        "execute_code",
+        "calculate_math",
+        "read_file",
+        "list_directory",
+      ],
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to reach Ollama";

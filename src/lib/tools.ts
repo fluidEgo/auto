@@ -311,13 +311,13 @@ const executeCodeTool: ToolDef = {
           [flag, code],
           { timeout: 15000, maxBuffer: 1024 * 1024 }, // 1MB buffer
           (error, stdout, stderr) => {
-            if (error && (error as NodeJS.ErrnoException).killed) {
+            if (error && (error as NodeJS.ErrnoException & { killed?: boolean }).killed) {
               reject(new Error("Execution timed out (15s limit)"));
             } else {
               resolve({
                 stdout: (stdout || "").trim(),
                 stderr: (stderr || "").trim(),
-                exitCode: error ? error.code || 1 : 0,
+                exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0,
               });
             }
           }
@@ -577,9 +577,12 @@ export function getToolSchemaJSON(name: string): string {
   for (const [key, val] of Object.entries(shape)) {
     fields[key] =
       (val as z.ZodString).description || "string";
-    const def = (val as z.ZodDefault<z.ZodTypeAny>)._def;
-    if (def?.defaultValue !== undefined) {
-      defaults[key] = String(def.defaultValue);
+    // Check for ZodDefault wrapper
+    if (val instanceof z.ZodDefault) {
+      const inner = (val as z.ZodDefault<z.ZodTypeAny>)._def.defaultValue;
+      if (inner !== undefined) {
+        defaults[key] = String(inner);
+      }
     }
   }
   return JSON.stringify(

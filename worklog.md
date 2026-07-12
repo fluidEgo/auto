@@ -66,3 +66,24 @@ Stage Summary:
 - UI shows expandable debug cards with raw system/user prompts and LLM output at each step
 - Security: URL validation (http/https only), Zod input validation on all tools, input sanitization on math tool
 - Lint passes with 0 errors, page renders correctly
+
+---
+Task ID: 2-a
+Agent: Main Agent
+Task: Upgrade Next.js MCP tools to SOTA for small models + Build Python MCP client "auto"
+
+Work Log:
+- Searched arXiv for 2024-2026 SLM tool-calling papers: found arXiv 2512.15943, 2509.18970
+- Installed cheerio (HTML parsing), mcp Python SDK, httpx
+- Rewrote src/lib/tools.ts: 7 real tools (web_search, fetch_url, get_weather, execute_code, calculate_math, read_file, list_directory) replacing 3 fake/demo tools
+- Upgraded src/lib/pipeline.ts: few-shot routing prompt, keyword fallback, 4-strategy JSON parser, result truncation, temperature 0.0 for routing
+- Updated src/app/api/models/route.ts with new tool names
+- Updated src/app/page.tsx with new quick prompt chips
+- Created scripts/auto.py: complete Python MCP client (~600 lines) with SchemaStripper, OllamaEngine, DefensiveJSONParser, SafetyGate (HITL), TokenTruncator, MCPBridge, AutoAgent
+- Fixed all TypeScript errors: z namespace, ZodDefault access, NodeJS.ErrnoException.killed, error.code type
+- Next.js build passes clean
+
+Stage Summary:
+- Next.js frontend: 7 real MCP tools, few-shot routing, keyword fallback, debug panel intact
+- Python "auto" client: research-grounded MCP client for terminal use with HITL safety gate
+- Key files: src/lib/tools.ts, src/lib/pipeline.ts, scripts/auto.py
