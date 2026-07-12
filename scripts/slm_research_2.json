@@ -1,0 +1,74 @@
+[
+  {
+    "url": "https://arxiv.org/html/2509.18970v1",
+    "name": "LLM-based Agents Suffer from Hallucinations: A Survey of  - arXiv",
+    "snippet": "These hallucinations occur because the agent believes it has correctly selected or invoked a tool, even though its decision is based on ...",
+    "host_name": "arxiv.org",
+    "rank": 0,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/html/2606.21666v1",
+    "name": "Synchronization Protocols for Multi-Agent LLM Systems - arXiv",
+    "snippet": "We reframe hallucination in multi-agent LLM systems as a distributed communication problem and propose the Context Divergence Score (CDS) and ...",
+    "host_name": "arxiv.org",
+    "rank": 1,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://github.com/mala-lab/Awesome-LLM-LVLM-Hallucination-Detection-and-Mitigation",
+    "name": "mala-lab/Awesome-LLM-LVLM-Hallucination-Detection-and-Mitigation",
+    "snippet": "A collection of papers on LLM/LVLM hallucination evaluation benchmark, detection, and mitigation. We will continue to update this list with the latest ...",
+    "host_name": "github.com",
+    "rank": 2,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/html/2604.02923v1",
+    "name": "Mitigating Hallucination and Bias in LLMs via Multi-Agent Consensus",
+    "snippet": "Despite these advances, MoE-based LLMs are particularly susceptible to two critical failure modes: hallucination and systematic bias.",
+    "host_name": "arxiv.org",
+    "rank": 3,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://www.mdpi.com/2078-2489/16/7/517",
+    "name": "Mitigating LLM Hallucinations Using a Multi-Agent Framework - MDPI",
+    "snippet": "A wide range of strategies have been proposed to mitigate hallucination in large language models (LLMs), each exhibiting distinct strengths and ...",
+    "host_name": "www.mdpi.com",
+    "rank": 4,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/html/2510.24476v1",
+    "name": "Mitigating Hallucination in Large Language Models (LLMs) - arXiv",
+    "snippet": "Enhancing long-context reading ability enables models to make better use of retrieved information, mitigating hallucinations caused by ...",
+    "host_name": "arxiv.org",
+    "rank": 5,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://medium.com/@vinodkrane/part-2-inside-the-llm-engine-tokens-context-hallucinations-and-what-agents-really-care-about-53e66f00b202",
+    "name": "Chapter 2: Inside the LLM Engine — Tokens, Context and  - Medium",
+    "snippet": "Master LLM fundamentals: Tokens, context windows, and embeddings. Learn to stop hallucinations using RAG and reasoning loops in AI Agents.",
+    "host_name": "medium.com",
+    "rank": 6,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://www.researchgate.net/publication/392956294_Mitigating_LLM_Hallucinations_Using_a_Multi-Agent_Framework",
+    "name": "Mitigating LLM Hallucinations Using a Multi-Agent Framework",
+    "snippet": "Mitigating LLM Hallucinations Using a Multi-Agent Framework. MDPI. Information. June 2025 ... arXiv 2024, arXiv:2403.10446. 6. Semnani, S.J.; Yao, ...",
+    "host_name": "www.researchgate.net",
+    "rank": 7,
+    "date": "",
+    "favicon": ""
+  }
+]

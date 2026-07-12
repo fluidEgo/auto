@@ -1,0 +1,47 @@
+[
+  {
+    "url": "https://arxiv.org/abs/2512.15943?",
+    "name": "Small Language Models for Efficient Agentic Tool Calling - arXiv",
+    "snippet": "2512.15943: Small Language Models for Efficient Agentic Tool Calling: In this work, we investigate the feasibility of replacing LLM-driven ...\nAbstract page for arXiv paper 2512.15943: Small Language Models for Efficient Agentic Tool Calling: Outperforming Large Models with Targeted ...",
+    "host_name": "arxiv.org",
+    "rank": 0,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/pdf/2512.15943",
+    "name": "[PDF] Small Language Models for Efficient Agentic Tool Calling - arXiv",
+    "snippet": "Despite significant advances in tool-augmented language models, a critical gap remains in understanding the trade-offs between model size, training efficiency, ...\nIn this paper, we investigate whether SLMs can achieve comparable results to LLMs in agentic tool calling through targeted fine-tuning with practical amounts ...",
+    "host_name": "arxiv.org",
+    "rank": 1,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/html/2512.15943v1",
+    "name": "Small Language Models for Efficient Agentic Tool Calling - arXiv",
+    "snippet": "Our findings reveal that task-specific optimization fundamentally outperforms scale-based approaches for tool-calling applications. The baseline ...\nSmall Language Models for Efficient Agentic Tool Calling: we investigate the feasibility of replacing LLM-driven workflows with optimized SLMs. ...",
+    "host_name": "arxiv.org",
+    "rank": 2,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://www.linkedin.com/posts/owais-kazi_our-paper-small-language-models-for-efficient-activity-7414773380798660608-mvf8",
+    "name": "Small Language Models Outperform Large Models in Agentic Tool",
+    "snippet": "We demonstrate that small language models, when supervised fine-tuned on structured tool-use tasks (ToolBench), can match and surpass larger  ...\nOur paper \"Small Language Models for Efficient Agentic Tool Calling: Outperforming Large Models with Targeted Fine-Tuning\" has been accepted ...",
+    "host_name": "www.linkedin.com",
+    "rank": 3,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://research.nvidia.com/labs/lpr/slm-agents",
+    "name": "Small Language Models are the Future of Agentic AI",
+    "snippet": "Organizations should consider adopting small language models for agentic applications to reduce latency, energy consumption, and infrastructure costs,\nHere we lay out the position that small language models (SLMs) are sufficiently powerful, inherently more suitable, and necessarily more economical for many ...",
+    "host_name": "research.nvidia.com",
+    "rank": 4,
+    "date": "",
+    "favicon": ""
+  }
+]

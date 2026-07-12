@@ -1,0 +1,74 @@
+[
+  {
+    "url": "https://arxiv.org/html/2512.15943v1",
+    "name": "Small Language Models for Efficient Agentic Tool Calling - arXiv",
+    "snippet": "In this work, we investigate the feasibility of replacing LLM-driven workflows with optimized SLMs. We trained a domain-adapted SLM to execute ...",
+    "host_name": "arxiv.org",
+    "rank": 0,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/abs/2512.15943",
+    "name": "[2512.15943] Small Language Models for Efficient Agentic Tool Calling",
+    "snippet": "In this work, we investigate the feasibility of replacing LLM-driven workflows with optimized SLMs. We trained a domain-adapted SLM to execute ...",
+    "host_name": "arxiv.org",
+    "rank": 1,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/html/2504.19277v1",
+    "name": "An Exploratory Empirical Study on Small Language Models for  - arXiv",
+    "snippet": "In this exploratory empirical study, we evaluate the efficacy of SLMs in generating function calls across diverse domains using zero-shot, few- ...",
+    "host_name": "arxiv.org",
+    "rank": 2,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://www.linkedin.com/posts/owais-kazi_our-paper-small-language-models-for-efficient-activity-7414773380798660608-mvf8",
+    "name": "Small Language Models Outperform Large Models in Agentic Tool Calling",
+    "snippet": "AWS researchers demonstrating that a 350M fine-tuned SLM outperformed several fine-tuned LLMs on tool use and agentic tasks. How did the ...",
+    "host_name": "www.linkedin.com",
+    "rank": 3,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/pdf/2506.02153",
+    "name": "[PDF] Small Language Models are the Future of Agentic AI - arXiv",
+    "snippet": "The 8bn model achieves state-of-the-art performance on tool calling despite is relatively modest size, surpassing frontier models like GPT-4o and Claude. 3.5 [ ...",
+    "host_name": "arxiv.org",
+    "rank": 4,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://arxiv.org/html/2509.04518v2",
+    "name": "Advancing SLM Tool-Use Capability using Reinforcement Learning - arXiv",
+    "snippet": "As a result, there is an increasing need for more compact and efficient Small Language Models (SLMs). Small language models (SLMs) struggle in ...",
+    "host_name": "arxiv.org",
+    "rank": 5,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://dl.acm.org/doi/full/10.1145/3756681.3757001",
+    "name": "Small Models, Big Tasks: An Exploratory Empirical Study on",
+    "snippet": "In this exploratory empirical study, we evaluate the efficacy of SLMs in generating function calls across diverse domains using zero-shot, few- ...",
+    "host_name": "dl.acm.org",
+    "rank": 6,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://cobusgreyling.medium.com/small-language-model-slm-efficiency-performance-potential-ed59c4d48ce9",
+    "name": "Small Language Model (SLM) Efficiency, Performance & Potential",
+    "snippet": "From 2022 to 2024, SLMs showed notable performance gains across language tasks, surpassing the LLaMA-7B series, indicating strong potential for ...",
+    "host_name": "cobusgreyling.medium.com",
+    "rank": 7,
+    "date": "",
+    "favicon": ""
+  }
+]
