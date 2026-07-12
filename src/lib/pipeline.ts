@@ -99,24 +99,35 @@ function keywordFallback(message: string): string | null {
 
 // ─── Extraction Prompts (few-shot) ────────────────────────────────────────────
 
-const EXTRACT_SYS = `Extract JSON arguments for a tool call. Output ONLY valid JSON. No explanation.
+const EXTRACT_SYS = `Extract JSON arguments for tool: {{TOOL_NAME}}
+Output ONLY a flat JSON object with the parameter values. No explanation.
 
+Schema:
 {{SCHEMA}}
 
+RULES:
+- Output ONLY the argument values as a flat JSON object.
+- Do NOT wrap in {"tool":...,"parameters":...}. Do NOT include the tool name.
+- Do NOT add any text before or after the JSON.
+
 Example:
+Schema: {"location": "city name", "required": ["location"]}
 User: "weather in tokyo"
 Output: {"location": "tokyo"}
 
-Now extract from the user message below. Output ONLY JSON:`;
+Now extract from the user message. Output ONLY flat JSON:`;
 
-const EXTRACT_FIX_SYS = `Your previous JSON was invalid. Output ONLY valid JSON.
+const EXTRACT_FIX_SYS = `Your previous JSON was invalid or wrapped incorrectly.
+Output ONLY a flat JSON object with the parameter values.
+Do NOT include "tool" or "parameters" keys.
 
+Schema:
 {{SCHEMA}}
 
 Your broken output was:
 {{PREVIOUS}}
 
-Fix it. Output ONLY JSON:`;
+Fix it. Output ONLY flat JSON:`;
 
 // ─── Synthesis Prompts ───────────────────────────────────────────────────────
 
@@ -206,6 +217,46 @@ function parseJSON(text: string): Record<string, unknown> | null {
   }
 
   return null;
+}
+
+// ─── Unified Input Schema Normalization ─────────────────────────────────────
+// SLMs frequently echo back schema structure (wrapping args in
+// {"tool":"x","parameters":{...}} or {"name":"x","arguments":{...}})
+// instead of outputting flat {"query":"..."}. This function
+// structurally unwraps any known wrapper pattern so Zod always
+// receives the correct flat arg shape.
+
+function normalizeArgs(
+  parsed: Record<string, unknown>
+): Record<string, unknown> {
+  // Already flat — no "tool"/"parameters"/"name"/"arguments" wrapper keys
+  const wrapperKeys = ["tool", "name", "function", "parameters", "arguments", "args", "input"];
+  const hasWrapperKey = Object.keys(parsed).some((k) => wrapperKeys.includes(k));
+
+  if (!hasWrapperKey) return parsed;
+
+  // Strategy 1: {"parameters": {...}} or {"arguments": {...}} or {"args": {...}} or {"input": {...}}
+  for (const wrapper of ["parameters", "arguments", "args", "input"]) {
+    if (wrapper in parsed && typeof parsed[wrapper] === "object" && parsed[wrapper] !== null) {
+      const inner = parsed[wrapper] as Record<string, unknown>;
+      console.log(`[PIPELINE]   normalizeArgs: unwrapped "${wrapper}" key`);
+      return inner;
+    }
+  }
+
+  // Strategy 2: {"tool": "x", "parameters": {"query": "..."}} — strip known non-arg keys
+  const argKeys = Object.keys(parsed).filter((k) => !wrapperKeys.includes(k));
+  if (argKeys.length > 0) {
+    const flat: Record<string, unknown> = {};
+    for (const k of argKeys) {
+      flat[k] = parsed[k];
+    }
+    console.log(`[PIPELINE]   normalizeArgs: stripped wrapper keys, kept ${argKeys.join(",")}`);
+    return flat;
+  }
+
+  // Nothing to unwrap
+  return parsed;
 }
 
 // ─── Pipeline ────────────────────────────────────────────────────────────────
@@ -339,7 +390,9 @@ export async function* runPipeline(
     // ── STEP 2: EXTRACTION ─────────────────────────────────────────────────
     console.log("\n[PIPELINE] ── Step 2: EXTRACTION ──");
     const schemaJSON = getToolSchemaJSON(toolName);
-    const extractSys = EXTRACT_SYS.replace("{{SCHEMA}}", schemaJSON);
+    const extractSys = EXTRACT_SYS
+      .replace("{{TOOL_NAME}}", toolName)
+      .replace("{{SCHEMA}}", schemaJSON);
     console.log("[PIPELINE]   system:", extractSys.slice(0, 300));
     console.log("[PIPELINE]   user:", userMessage);
 
@@ -409,6 +462,13 @@ export async function* runPipeline(
       return;
     }
 
+    // ── NORMALIZE ARGS ──────────────────────────────────────────────────
+    // Defense-in-depth: SLMs frequently wrap args in {"tool":...,"parameters":{...}}
+    // even after prompt fixes. This unwrapper catches it structurally.
+    if (args) {
+      args = normalizeArgs(args);
+    }
+
     // ── STEP 3: EXECUTION ──────────────────────────────────────────────────
     console.log("\n[PIPELINE] ── Step 3: EXECUTION ──");
     console.log("[PIPELINE]   tool:", toolName);
@@ -440,7 +500,18 @@ export async function* runPipeline(
 
     // ── STEP 4: SYNTHESIS ──────────────────────────────────────────────────
     console.log("\n[PIPELINE] ── Step 4: SYNTHESIS ──");
-    const synthPrompt = `User asked: ${userMessage}\nTool used: ${toolName}\nTool result: ${JSON.stringify(truncatedData)}\n\nRespond based on the data above. Be concise.`;
+
+    // Error boundary: if tool failed, feed the error message into synthesis
+    // so the model can explain the issue instead of seeing null
+    let synthData: string;
+    if (!toolResult.ok) {
+      synthData = `ERROR: ${toolResult.error || "Tool execution failed"}`;
+      console.log("[PIPELINE]   tool failed, passing error to synthesis:", synthData);
+    } else {
+      synthData = JSON.stringify(truncatedData);
+    }
+
+    const synthPrompt = `User asked: ${userMessage}\nTool used: ${toolName}\nTool result: ${synthData}\n\n${toolResult.ok ? "Respond based on the data above." : "The tool failed. Explain the error to the user and suggest what they can do."} Be concise.`;
     console.log("[PIPELINE]   user prompt length:", synthPrompt.length);
 
     const synthT = Date.now();

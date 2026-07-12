@@ -63,7 +63,7 @@ async function duckduckgoSearch(query: string) {
       Accept: "text/html",
     },
     body: formBody,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(5000),
   });
 
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -154,7 +154,7 @@ const fetchUrlTool: ToolDef = {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
           Accept: "text/html,application/xhtml+xml,text/plain",
         },
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(5000),
       });
 
       if (!res.ok) {
@@ -236,12 +236,24 @@ const weatherTool: ToolDef = {
   parameters: WeatherArgs,
   execute: async (args) => {
     const { location } = WeatherArgs.parse(args);
+
+    // Defensive guard: reject non-city strings like "today", "now"
+    const bogusWords = ["today", "now", "tomorrow", "right now", "currently", "here"];
+    const locLower = location.toLowerCase().trim();
+    if (bogusWords.includes(locLower)) {
+      return {
+        ok: false,
+        data: null,
+        error: `No location specified — "${location}" is not a city. Provide a city name like "Tokyo" or "New York".`,
+      };
+    }
+
     try {
       const res = await fetch(
         `https://wttr.in/${encodeURIComponent(location)}?format=j1`,
         {
           headers: { "User-Agent": "curl/7.88" },
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(5000),
         }
       );
       if (!res.ok) throw new Error(`wttr.in returned ${res.status}`);
@@ -585,16 +597,22 @@ export function getToolSchemaJSON(name: string): string {
       }
     }
   }
-  return JSON.stringify(
-    {
-      tool: tool.name,
-      parameters: fields,
-      required: Object.keys(fields).filter((k) => !(k in defaults)),
-      defaults: Object.keys(defaults).length > 0 ? defaults : undefined,
-    },
-    null,
-    2
-  );
+  // CRITICAL: Do NOT include the tool name or a "parameters" wrapper key.
+  // SLMs under 8B will mirror the schema structure verbatim.
+  // If they see {"tool":"x","parameters":{...}}, they output exactly that
+  // instead of just the flat args {"query":"..."}. This caused the #1
+  // execution bug where Zod received {"tool":"web_search","parameters":{...}}
+  // instead of {"query":"..."}.
+  //
+  // Output ONLY the flat field map + required list. The pipeline already
+  // tells the model which tool was selected. It only needs the args schema.
+
+  const requiredKeys = Object.keys(fields).filter((k) => !(k in defaults));
+  const result: Record<string, unknown> = { ...fields };
+  if (requiredKeys.length > 0) result.required = requiredKeys;
+  if (Object.keys(defaults).length > 0) result.defaults = defaults;
+
+  return JSON.stringify(result, null, 2);
 }
 
 /** Validate args with Zod then execute */

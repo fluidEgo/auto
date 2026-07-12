@@ -353,12 +353,15 @@ The client fetches `tools/list`, strips the schemas automatically, and presents 
 
 - **URL validation** — `baseUrl` must start with `http://` or `https://`
 - **Input validation** — All tool inputs validated with Zod schemas before execution
+- **Arg normalization** — `normalizeArgs()` unwraps nested `{"parameters":{...}}` wrappers that SLMs frequently produce, so Zod always receives the correct flat shape
 - **Path traversal blocking** — `read_file` and `list_directory` resolve paths and reject traversal attempts; binary file extensions are blocked
 - **Code execution sandboxing** — 15s timeout, 1MB output cap, subprocess isolation
 - **Math expression sanitization** — Rejects non-math characters; runs in `"use strict"` mode
-- **Web fetch validation** — Only `http://` and `https://` URLs allowed; 20s timeout
+- **Web fetch validation** — Only `http://` and `https://` URLs allowed; 5s timeout
+- **Weather guard** — Rejects non-city strings like "today" or "now" before hitting the API
+- **Error boundary** — Tool failures are passed as structured error messages into synthesis (not null), so the model explains the issue to the user
+- **5s network timeouts** — All external fetch calls (search, URL, weather) use `AbortSignal.timeout(5000)` to prevent pipeline stalls
 - **HITL safety gate** (Python `auto`) — No tool executes without explicit human approval
-- **Timeouts** — All external calls have 5–20s timeouts via `AbortSignal` / `httpx.Timeout`
 
 ---
 
@@ -422,3 +425,5 @@ python scripts/auto.py -m <model>   # With specific model
 **Why the "proposal mindset" in `auto`?** Telling the model it's making a *proposal* (not executing) prevents SLMs from hallucinating tool outcomes before they actually run. This maps directly to findings in arXiv 2509.18970.
 
 **Why no simulation?** This is a debugging tool. You need to see what the actual LLM does, not what a mock pretends it does. If Ollama isn't there, the error tells you that.
+
+**Why `normalizeArgs()`?** SLMs under 8B mirror the structure they see. If the schema shows `{"tool":"x","parameters":{...}}`, the model outputs exactly that instead of flat `{"query":"..."}`. The schema was fixed to emit flat fields, and `normalizeArgs()` catches any residual wrapping as defense-in-depth. This was the #1 execution bug — Zod rejected wrapped args silently, returning `null`.
