@@ -59,6 +59,10 @@ TOOL: execute_code
 TOOL: calculate_math
 TOOL: read_file
 TOOL: list_directory
+TOOL: search_codebase
+TOOL: read_file_chunk
+TOOL: query_pdf
+TOOL: fetch_url_markdown
 DIRECT_ANSWER
 
 Examples:
@@ -69,6 +73,10 @@ Examples:
 "calculate the fibonacci sequence" → TOOL: execute_code
 "show me the pipeline code" → TOOL: read_file
 "what files are in src/lib" → TOOL: list_directory
+"find where auth is handled" → TOOL: search_codebase
+"read lines 45-80 of tools.ts" → TOOL: read_file_chunk
+"search the PDF for neural network info" → TOOL: query_pdf
+"get markdown from https://example.com" → TOOL: fetch_url_markdown
 "hello how are you" → DIRECT_ANSWER
 "explain quantum computing" → DIRECT_ANSWER`;
 
@@ -83,6 +91,10 @@ const KEYWORD_MAP: Array<{ keywords: string[]; tool: string }> = [
   { keywords: ["read file", "show file", "open file", "file content", "source code", "code of"], tool: "read_file" },
   { keywords: ["list", "directory", "folder", "files in", "ls ", "what files", "browse"], tool: "list_directory" },
   { keywords: ["fetch", "scrape", "read this url", "read this page", "open this link", "visit"], tool: "fetch_url" },
+  { keywords: ["search codebase", "find in code", "grep", "where is", "which file has", "search for function", "find where"], tool: "search_codebase" },
+  { keywords: ["read lines", "read chunk", "show lines", "specific line", "line range"], tool: "read_file_chunk" },
+  { keywords: ["search pdf", "query pdf", "find in pdf", "pdf content", "look in pdf"], tool: "query_pdf" },
+  { keywords: ["markdown from", "clean page", "get markdown", "article from url"], tool: "fetch_url_markdown" },
 ];
 
 function keywordFallback(message: string): string | null {

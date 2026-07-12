@@ -9,6 +9,8 @@ import {
   Loader2,
   Plug,
   Unplug,
+  ListOrdered,
+  Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -48,7 +50,19 @@ const STEP_STYLE: Record<string, string> = {
   execution: "bg-emerald-50 border-emerald-200 text-emerald-800",
   synthesis: "bg-violet-50 border-violet-200 text-violet-800",
   direct_synthesis: "bg-stone-50 border-stone-200 text-stone-700",
+  planning: "bg-orange-50 border-orange-200 text-orange-800",
+  exec_step_1: "bg-emerald-50 border-emerald-200 text-emerald-800",
+  exec_step_2: "bg-emerald-50 border-emerald-300 text-emerald-900",
+  exec_step_3: "bg-emerald-100 border-emerald-300 text-emerald-900",
 };
+
+// Dynamic color for any exec_step_N
+function getStepStyle(stepName: string): string {
+  if (STEP_STYLE[stepName]) return STEP_STYLE[stepName];
+  if (stepName.startsWith("exec_step_")) return STEP_STYLE["exec_step_3"];
+  if (stepName === "synthesis") return STEP_STYLE["synthesis"];
+  return "bg-stone-50 border-stone-200 text-stone-700";
+}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    StepCard — expandable debug card for one pipeline step
@@ -56,8 +70,7 @@ const STEP_STYLE: Record<string, string> = {
 
 function StepCard({ step }: { step: DebugStep }) {
   const [open, setOpen] = useState(false);
-  const cls =
-    STEP_STYLE[step.step] || "bg-stone-50 border-stone-200 text-stone-700";
+  const cls = getStepStyle(step.step);
 
   return (
     <div className={`rounded border p-2 text-xs ${cls}`}>
@@ -204,6 +217,7 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [planMode, setPlanMode] = useState(false);
 
   /* ── refs ───────────────────────────────────────────────────────── */
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -274,6 +288,7 @@ export default function Home() {
           baseUrl: ollamaUrl,
           model: selectedModel,
           message: text,
+          mode: planMode ? "plan" : "single",
         }),
       });
 
@@ -394,7 +409,7 @@ export default function Home() {
       setLoading(false);
       setTimeout(() => inputRef.current?.focus(), 50);
     }
-  }, [input, selectedModel, loading, connStatus, ollamaUrl]);
+  }, [input, selectedModel, loading, connStatus, ollamaUrl, planMode]);
 
   /* ── keyboard shortcuts ─────────────────────────────────────────── */
   const handleChatKeyDown = (e: React.KeyboardEvent) => {
@@ -502,9 +517,22 @@ export default function Home() {
               </div>
             )}
             {connStatus === "connected" && (
-              <span className="text-gray-400">
-                Tools: web_search · fetch_url · weather · code · math · files
-              </span>
+              <button
+                type="button"
+                onClick={() => setPlanMode(!planMode)}
+                className={`flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs transition-colors ${
+                  planMode
+                    ? "border-orange-300 bg-orange-50 text-orange-700"
+                    : "border-gray-200 bg-gray-50 text-gray-500 hover:bg-gray-100"
+                }`}
+              >
+                {planMode ? (
+                  <ListOrdered size={11} />
+                ) : (
+                  <Zap size={11} />
+                )}
+                {planMode ? "Plan Mode" : "Single Tool"}
+              </button>
             )}
             {connStatus === "error" && (
               <span className="text-red-500">{connError}</span>
@@ -531,7 +559,14 @@ export default function Home() {
                     "Search the web for latest AI news",
                     "Calculate 2^10 + sqrt(144)",
                     "List files in src/lib",
-                    "Run Python: print([x**2 for x in range(10)])",
+                    "Search codebase for 'handleAuth'",
+                    "Get markdown from https://example.com",
+                    ...(planMode
+                      ? [
+                          "Find the authentication function and show me how it works",
+                          "Search the codebase for API routes and read the main handler",
+                        ]
+                      : []),
                   ].map((q) => (
                     <button
                       key={q}

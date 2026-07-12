@@ -7,7 +7,8 @@
  * - Real functionality (no fakes, no simulation)
  *
  * Tools: web_search, fetch_url, get_weather, execute_code,
- *        calculate_math, read_file, list_directory
+ *        calculate_math, read_file, list_directory,
+ *        search_codebase, read_file_chunk, query_pdf, fetch_url_markdown
  */
 
 import { z } from "zod";
@@ -15,6 +16,9 @@ import * as cheerio from "cheerio";
 import { execFile } from "child_process";
 import { readFile, readdir, stat } from "fs/promises";
 import path from "path";
+import { JSDOM } from "jsdom";
+import { Readability } from "@mozilla/readability";
+import TurndownService from "turndown";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -554,6 +558,510 @@ const listDirTool: ToolDef = {
   },
 };
 
+// ─── Embedding Cache (lazy-loaded for query_pdf) ─────────────────────────────
+// all-MiniLM-L6-v2 is ~80MB, first load downloads the model.
+// Subsequent calls reuse the cached pipeline. Falls back to keyword
+// search if the model fails to load (OOM, network, etc.).
+
+let _embedPipeline: unknown = null;
+let _embedLoading: Promise<unknown> | null = null;
+const EMBED_FAILED = Symbol("EMBED_FAILED");
+
+async function getEmbedPipeline() {
+  if (_embedPipeline === EMBED_FAILED) return null;
+  if (_embedPipeline) return _embedPipeline as ReturnType<
+    Awaited<typeof import("@xenova/transformers")>["pipeline"]
+  >;
+  if (!_embedLoading) {
+    _embedLoading = (async () => {
+      try {
+        const { pipeline, env } = await import("@xenova/transformers");
+        env.allowLocalModels = false;
+        _embedPipeline = await pipeline(
+          "feature-extraction",
+          "Xenova/all-MiniLM-L6-v2"
+        );
+        console.log("[TOOLS] Embedding model loaded (all-MiniLM-L6-v2)");
+      } catch (err) {
+        console.error("[TOOLS] Failed to load embedding model:", err);
+        _embedPipeline = EMBED_FAILED;
+      }
+      return _embedPipeline;
+    })();
+  }
+  return _embedLoading;
+}
+
+function cosineSimilarity(a: number[], b: number[]): number {
+  let dot = 0,
+    normA = 0,
+    normB = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB) + 1e-8);
+}
+
+function chunkText(
+  text: string,
+  chunkSize = 500,
+  overlap = 50
+): string[] {
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(start + chunkSize, text.length);
+    if (end < text.length) {
+      const lastPeriod = text.lastIndexOf(".", end);
+      const lastNewline = text.lastIndexOf("\n", end);
+      const breakPoint = Math.max(lastPeriod, lastNewline);
+      if (breakPoint > start + chunkSize * 0.5) end = breakPoint + 1;
+    }
+    chunks.push(text.slice(start, end).trim());
+    start = end - overlap;
+    if (start >= text.length - overlap) break;
+  }
+  return chunks.filter((c) => c.length > 50);
+}
+
+// ─── Tool 8: search_codebase (ripgrep) ──────────────────────────────────────
+// Read-only. No mediation needed.
+
+const SearchCodebaseArgs = z.object({
+  pattern: z
+    .string()
+    .min(1)
+    .max(200)
+    .describe("Search pattern (regex supported), e.g. 'function handleAuth'"),
+  directory: z
+    .string()
+    .max(500)
+    .default(".")
+    .describe("Directory to search, relative to project root (default '.')"),
+});
+
+const searchCodebaseTool: ToolDef = {
+  name: "search_codebase",
+  description: "Search codebase for keywords using ripgrep (top 15 results)",
+  parameters: SearchCodebaseArgs,
+  execute: async (args) => {
+    const { pattern, directory } = SearchCodebaseArgs.parse(args);
+    const resolved = path.resolve(PROJECT_ROOT, directory);
+    if (!resolved.startsWith(PROJECT_ROOT)) {
+      return { ok: false, data: null, error: "Path traversal blocked" };
+    }
+
+    try {
+      const results = await new Promise<
+        Array<{ file: string; line: number; content: string }>
+      >((resolve, reject) => {
+        const proc = execFile(
+          "rg",
+          [
+            "--max-count", "1",
+            "-n",
+            "--no-heading",
+            "-g", "!node_modules",
+            "-g", "!.next",
+            "-g", "!.git",
+            "-g", "!dist",
+            "-g", "!*.min.js",
+            "-g", "!*.min.css",
+            "-g", "!*.lock",
+            "-g", "!package-lock.json",
+            pattern,
+            resolved,
+          ],
+          { timeout: 5000, maxBuffer: 1024 * 512 },
+          (error, stdout) => {
+            if (error) {
+              const code = (error as NodeJS.ErrnoException & { killed?: boolean }).code as string | number | undefined;
+              if (code === 1 || code === 2 || code === "1" || code === "2") {
+                resolve([]); // No matches or bad regex
+                return;
+              }
+              reject(error);
+              return;
+            }
+            const lines = (stdout || "").trim().split("\n").filter(Boolean);
+            const parsed = lines.slice(0, 15).map((line) => {
+              const colonIdx = line.indexOf(":");
+              const rest = line.slice(colonIdx + 1);
+              const secondColon = rest.indexOf(":");
+              const file = line.slice(resolved.length + 1, colonIdx);
+              const lineNum = parseInt(rest.slice(0, secondColon), 10);
+              const content = rest.slice(secondColon + 1).trim();
+              return {
+                file,
+                line: lineNum,
+                content: content.slice(0, 120),
+              };
+            });
+            resolve(parsed);
+          }
+        );
+        proc.stdin?.end();
+      });
+
+      return {
+        ok: true,
+        data: {
+          pattern,
+          directory,
+          results,
+          count: results.length,
+          note:
+            results.length === 0
+              ? "No matches found. Try a different pattern."
+              : undefined,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        data: null,
+        error: `Codebase search failed: ${err instanceof Error ? err.message : "unknown"}`,
+      };
+    }
+  },
+};
+
+// ─── Tool 9: read_file_chunk ────────────────────────────────────────────────
+// Read-only. REQUIRES start_line and end_line — refuses full file reads.
+// This is critical for context window protection on small models.
+
+const ReadFileChunkArgs = z.object({
+  path: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("File path relative to project root, e.g. 'src/lib/tools.ts'"),
+  start_line: z
+    .number()
+    .int()
+    .min(1)
+    .describe("Starting line number (1-indexed), e.g. 45"),
+  end_line: z
+    .number()
+    .int()
+    .min(1)
+    .describe("Ending line number (1-indexed), e.g. 80"),
+});
+
+const readFileChunkTool: ToolDef = {
+  name: "read_file_chunk",
+  description: "Read a specific line range from a file (needs start/end lines)",
+  parameters: ReadFileChunkArgs,
+  execute: async (args) => {
+    const { path: filePath, start_line, end_line } =
+      ReadFileChunkArgs.parse(args);
+
+    // Enforce max 100-line window to protect context
+    const MAX_CHUNK = 100;
+    let effectiveEnd = end_line;
+    if (effectiveEnd - start_line > MAX_CHUNK) {
+      effectiveEnd = start_line + MAX_CHUNK;
+    }
+
+    const resolved = path.resolve(PROJECT_ROOT, filePath);
+    if (!resolved.startsWith(PROJECT_ROOT)) {
+      return { ok: false, data: null, error: "Path traversal blocked" };
+    }
+
+    try {
+      const s = await stat(resolved);
+      if (!s.isFile()) {
+        return { ok: false, data: null, error: "Not a file" };
+      }
+
+      const ext = path.extname(resolved).toLowerCase();
+      const BLOCKED = [
+        ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp",
+        ".woff", ".woff2", ".ttf", ".eot", ".otf",
+        ".zip", ".gz", ".tar", ".7z", ".rar",
+        ".exe", ".dll", ".so", ".dylib",
+        ".mp4", ".mp3", ".wav", ".avi", ".mov",
+        ".node", ".wasm", ".bin", ".pdf",
+      ];
+      if (BLOCKED.includes(ext)) {
+        return {
+          ok: false,
+          data: null,
+          error: `Binary file (${ext}) not readable as text chunk`,
+        };
+      }
+
+      const content = await readFile(resolved, "utf-8");
+      const lines = content.split("\n");
+      const totalLines = lines.length;
+      const chunk = lines.slice(start_line - 1, effectiveEnd).join("\n");
+
+      return {
+        ok: true,
+        data: {
+          path: filePath,
+          start_line,
+          end_line: Math.min(effectiveEnd, totalLines),
+          total_lines: totalLines,
+          lines_returned: chunk.split("\n").length,
+          content: truncate(chunk, 4000),
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        data: null,
+        error: `Chunk read failed: ${err instanceof Error ? err.message : "unknown"}`,
+      };
+    }
+  },
+};
+
+// ─── Tool 10: query_pdf (CPU-bound RAG) ─────────────────────────────────────
+// Read-only. Uses pdf-parse for extraction, @xenova/transformers for
+// all-MiniLM-L6-v2 embeddings on CPU. Falls back to keyword search
+// if the model fails to load.
+
+const QueryPdfArgs = z.object({
+  path: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("Path to the PDF file, e.g. 'docs/textbook.pdf'"),
+  query: z
+    .string()
+    .min(1)
+    .max(300)
+    .describe("Natural language question about the PDF content"),
+});
+
+const queryPdfTool: ToolDef = {
+  name: "query_pdf",
+  description: "Search a PDF file for relevant content (returns top 3 matches)",
+  parameters: QueryPdfArgs,
+  execute: async (args) => {
+    const { path: filePath, query } = QueryPdfArgs.parse(args);
+    const resolved = path.resolve(PROJECT_ROOT, filePath);
+    if (!resolved.startsWith(PROJECT_ROOT)) {
+      return { ok: false, data: null, error: "Path traversal blocked" };
+    }
+
+    try {
+      // Step 1: Extract text from PDF
+      const buffer = await readFile(resolved);
+      const pdfParseMod = await import("pdf-parse");
+      // pdf-parse exports vary between CJS/ESM — handle both shapes
+      const pdfParse: (buf: Buffer) => Promise<{ text: string; numpages?: number }> =
+        (pdfParseMod as unknown as Record<string, unknown>).default && typeof (pdfParseMod as unknown as Record<string, unknown>).default === "function"
+          ? (pdfParseMod as unknown as Record<string, unknown>).default as (buf: Buffer) => Promise<{ text: string }>
+          : (pdfParseMod as unknown as (buf: Buffer) => Promise<{ text: string }>);
+      const pdfData = await pdfParse(buffer as unknown as Buffer);
+      const fullText = pdfData.text;
+      if (!fullText || fullText.trim().length < 50) {
+        return {
+          ok: false,
+          data: null,
+          error:
+            "PDF contains no extractable text (may be image-based or encrypted)",
+        };
+      }
+
+      // Step 2: Chunk text (500 chars, 50 overlap)
+      const chunks = chunkText(fullText);
+      if (chunks.length === 0) {
+        return { ok: false, data: null, error: "PDF text could not be chunked" };
+      }
+
+      // Step 3: Try semantic search with embeddings
+      const model = await getEmbedPipeline();
+      if (model) {
+        try {
+          const modelFn = model as (text: string, opts: Record<string, unknown>) => Promise<{ data: Float32Array | number[] }>;
+          const queryOutput = await modelFn(query, {
+            pooling: "mean",
+            normalize: true,
+          });
+          const queryVec = Array.from(
+            (queryOutput.data as Float32Array) || []
+          );
+
+          const scored = await Promise.all(
+            chunks.map(async (chunk, i) => {
+              const chunkOutput = await modelFn(chunk, {
+                pooling: "mean",
+                normalize: true,
+              });
+              const chunkVec = Array.from(
+                (chunkOutput.data as Float32Array) || []
+              );
+              const score = cosineSimilarity(queryVec, chunkVec);
+              return { index: i, chunk, score };
+            })
+          );
+
+          scored.sort((a, b) => b.score - a.score);
+          const top3 = scored.slice(0, 3);
+
+          return {
+            ok: true,
+            data: {
+              query,
+              pdf: filePath,
+              total_chunks: chunks.length,
+              method: "semantic (all-MiniLM-L6-v2)",
+              results: top3.map((r, i) => ({
+                rank: i + 1,
+                relevance: parseFloat(r.score.toFixed(4)),
+                text: truncate(r.chunk, 800),
+              })),
+            },
+          };
+        } catch (embedErr) {
+          console.error(
+            "[TOOLS] Embedding inference failed, falling back to keywords:",
+            embedErr
+          );
+          // Fall through to keyword search
+        }
+      }
+
+      // Fallback: keyword-based search
+      console.log("[TOOLS] Using keyword fallback for PDF search");
+      const queryWords = query
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length > 2);
+      const scored = chunks
+        .map((chunk, i) => {
+          const lower = chunk.toLowerCase();
+          let score = 0;
+          for (const word of queryWords) {
+            const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const regex = new RegExp(escaped, "gi");
+            const matches = lower.match(regex);
+            score += matches?.length || 0;
+          }
+          return { index: i, chunk, score };
+        })
+        .sort((a, b) => b.score - a.score);
+
+      const top3 = scored.slice(0, 3);
+      return {
+        ok: true,
+        data: {
+          query,
+          pdf: filePath,
+          total_chunks: chunks.length,
+          method: "keyword (embedding model unavailable)",
+          results: top3.map((r, i) => ({
+            rank: i + 1,
+            relevance: r.score,
+            text: truncate(r.chunk, 800),
+          })),
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        data: null,
+        error: `PDF query failed: ${err instanceof Error ? err.message : "unknown"}`,
+      };
+    }
+  },
+};
+
+// ─── Tool 11: fetch_url_markdown (readability + turndown) ───────────────────
+// Read-only. Strips all navbars, footers, scripts, CSS using
+// @mozilla/readability, converts to clean Markdown via turndown.
+// Truncated to 3000 chars to protect small model context windows.
+
+const FetchMarkdownArgs = z.object({
+  url: z
+    .string()
+    .min(1)
+    .max(2000)
+    .describe("Full URL starting with http:// or https://"),
+});
+
+const fetchMarkdownTool: ToolDef = {
+  name: "fetch_url_markdown",
+  description: "Extract clean markdown from a web page (strips nav/CSS/scripts)",
+  parameters: FetchMarkdownArgs,
+  execute: async (args) => {
+    const { url } = FetchMarkdownArgs.parse(args);
+    if (!SAFE_HTTP.test(url)) {
+      return {
+        ok: false,
+        data: null,
+        error: "URL must start with http:// or https://",
+      };
+    }
+
+    try {
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+          Accept: "text/html,application/xhtml+xml",
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (!res.ok) {
+        return { ok: false, data: null, error: `HTTP ${res.status} from ${url}` };
+      }
+
+      const html = await res.text();
+
+      // JSDOM + Readability to strip noise
+      const dom = new JSDOM(html, { url });
+      const reader = new Readability(dom.window.document);
+      const article = reader.parse();
+
+      if (!article || !article.content) {
+        return {
+          ok: false,
+          data: null,
+          error:
+            "Could not extract readable content. The page may be JS-rendered or blocked.",
+        };
+      }
+
+      // Convert clean DOM to Markdown
+      const turndown = new TurndownService({
+        headingStyle: "atx",
+        codeBlockStyle: "fenced",
+        bulletListMarker: "-",
+      });
+      const markdown = turndown.turndown(article.content);
+
+      // Aggressive truncation for SLM context windows
+      const truncated = markdown.slice(0, 3000);
+
+      return {
+        ok: true,
+        data: {
+          url,
+          title: article.title || "No title",
+          excerpt: article.excerpt || "",
+          markdown: truncated,
+          charCount: markdown.length,
+          truncated: markdown.length > 3000,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        data: null,
+        error: `Markdown fetch failed: ${err instanceof Error ? err.message : "unknown"}`,
+      };
+    }
+  },
+};
+
 // ─── Registry ────────────────────────────────────────────────────────────────
 
 export const tools: Record<string, ToolDef> = {
@@ -564,6 +1072,10 @@ export const tools: Record<string, ToolDef> = {
   calculate_math: mathTool,
   read_file: readFileTool,
   list_directory: listDirTool,
+  search_codebase: searchCodebaseTool,
+  read_file_chunk: readFileChunkTool,
+  query_pdf: queryPdfTool,
+  fetch_url_markdown: fetchMarkdownTool,
 };
 
 export const toolNames = Object.keys(tools);

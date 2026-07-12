@@ -39,6 +39,10 @@ export async function GET(request: Request) {
         "calculate_math",
         "read_file",
         "list_directory",
+        "search_codebase",
+        "read_file_chunk",
+        "query_pdf",
+        "fetch_url_markdown",
       ],
     });
   } catch (err) {
