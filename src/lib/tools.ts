@@ -51,7 +51,7 @@ const WebSearchArgs = z.object({
     .string()
     .min(1)
     .max(200)
-    .describe("Search query, e.g. 'latest AI news 2025'"),
+    .describe("Search query string"),
 });
 
 async function duckduckgoSearch(query: string) {
@@ -231,7 +231,7 @@ const WeatherArgs = z.object({
     .string()
     .min(1)
     .max(100)
-    .describe("City name, e.g. 'Tokyo', 'New York', 'London'"),
+    .describe("City name"),
 });
 
 const weatherTool: ToolDef = {
@@ -373,7 +373,7 @@ const MathArgs = z.object({
     .string()
     .min(1)
     .max(500)
-    .describe("Math expression, e.g. '2^10 + sqrt(144)' or 'sin(pi/4)'"),
+    .describe("Math expression supporting sqrt, sin, cos, log, pi, e, ^, etc."),
 });
 
 const mathTool: ToolDef = {
@@ -402,9 +402,12 @@ const mathTool: ToolDef = {
       .replace(/\^/g, "**")
       .replace(/%/g, "/100");
 
-    // Allow only safe characters: digits, operators, parens, dots, commas, Math.xxx
-    if (/[^0-9+\-*/().,Math sQLcrtpigo2E\n]/.test(safe)) {
-      return { ok: false, data: null, error: "Disallowed characters in expression" };
+    // Allow only safe characters: digits, operators, parens, dots, commas, Math.xxx, spaces, newlines
+    // After replacement, safe contains: 0-9 + - * / ( ) . , M a t h s q r t c b l o g i p o w f e n 2 E PI \n
+    // Build a precise whitelist from the transformed expression
+    const ALLOWED_RE = /^[0-9+\-*/().,\sMabcdefghilnopqrstvwxyEPI\n]+$/;
+    if (!ALLOWED_RE.test(safe)) {
+      return { ok: false, data: null, error: `Disallowed characters in expression: ${safe.replace(ALLOWED_RE, "").slice(0, 20)}` };
     }
 
     try {
@@ -438,7 +441,7 @@ const ReadFileArgs = z.object({
     .string()
     .min(1)
     .max(500)
-    .describe("File path relative to project root, e.g. 'src/app/page.tsx'"),
+    .describe("File path relative to project root"),
 });
 
 const readFileTool: ToolDef = {
@@ -503,7 +506,7 @@ const ListDirArgs = z.object({
     .string()
     .max(500)
     .default(".")
-    .describe("Directory path relative to project root, e.g. 'src/lib'"),
+    .describe("Directory path relative to project root (default '.')"),
 });
 
 const listDirTool: ToolDef = {
@@ -635,7 +638,7 @@ const SearchCodebaseArgs = z.object({
     .string()
     .min(1)
     .max(200)
-    .describe("Search pattern (regex supported), e.g. 'function handleAuth'"),
+    .describe("Search pattern (regex supported)"),
   directory: z
     .string()
     .max(500)
@@ -738,17 +741,19 @@ const ReadFileChunkArgs = z.object({
     .string()
     .min(1)
     .max(500)
-    .describe("File path relative to project root, e.g. 'src/lib/tools.ts'"),
+    .describe("File path relative to project root"),
   start_line: z
+    .coerce
     .number()
     .int()
     .min(1)
-    .describe("Starting line number (1-indexed), e.g. 45"),
+    .describe("1-indexed starting line number"),
   end_line: z
+    .coerce
     .number()
     .int()
     .min(1)
-    .describe("Ending line number (1-indexed), e.g. 80"),
+    .describe("1-indexed ending line number"),
 });
 
 const readFileChunkTool: ToolDef = {
@@ -830,7 +835,7 @@ const QueryPdfArgs = z.object({
     .string()
     .min(1)
     .max(500)
-    .describe("Path to the PDF file, e.g. 'docs/textbook.pdf'"),
+    .describe("Path to the PDF file relative to project root"),
   query: z
     .string()
     .min(1)

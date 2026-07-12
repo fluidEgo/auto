@@ -109,43 +109,54 @@ function keywordFallback(message: string): string | null {
   return null;
 }
 
-// ─── Extraction Prompts (few-shot) ────────────────────────────────────────────
+// ─── Extraction Prompts (anti-bleed, type-enforcing) ─────────────────────────
 
-const EXTRACT_SYS = `Extract JSON arguments for tool: {{TOOL_NAME}}
-Output ONLY a flat JSON object with the parameter values. No explanation.
+const EXTRACT_SYS = `You are an expert data extraction parser. Your ONLY job is to extract arguments from the user's input to populate a JSON object for the tool: {{TOOL_NAME}}.
+
+Schema:
+{{SCHEMA}}
+(Note: Examples provided in the schema are abstract. DO NOT copy them unless they exactly match the user's request.)
+
+STRICT RULES:
+1. Output ONLY a flat, valid JSON object. No markdown formatting, no conversational text, no explanations.
+2. TYPE ENFORCEMENT: Ensure numeric fields are actual JSON numbers (e.g., 45), not strings (e.g., "45").
+3. NO HALLUCINATION: Do not invent parameters that the user did not provide.
+4. REGEX & SEARCH PATTERNS: If a parameter requires a search pattern or regex, TRANSLATE the user's natural language into a valid programmatic pattern.
+   - Bad: "Search for API routes" -> "API routes"
+   - Good: "Search for API routes" -> "export async function (GET|POST|PUT|DELETE)"
+5. Do NOT wrap in {"tool":...,"parameters":...}. Do NOT include the tool name.
+
+User Input: {{USER_INPUT}}
+
+Output ONLY flat JSON:`;
+
+const EXTRACT_FIX_SYS = `Your previous JSON was invalid or wrapped incorrectly.
+Output ONLY a flat JSON object with the parameter values.
 
 Schema:
 {{SCHEMA}}
 
 RULES:
-- Output ONLY the argument values as a flat JSON object.
-- Do NOT wrap in {"tool":...,"parameters":...}. Do NOT include the tool name.
-- Do NOT add any text before or after the JSON.
-
-Example:
-Schema: {"location": "city name", "required": ["location"]}
-User: "weather in tokyo"
-Output: {"location": "tokyo"}
-
-Now extract from the user message. Output ONLY flat JSON:`;
-
-const EXTRACT_FIX_SYS = `Your previous JSON was invalid or wrapped incorrectly.
-Output ONLY a flat JSON object with the parameter values.
-Do NOT include "tool" or "parameters" keys.
-
-Schema:
-{{SCHEMA}}
+- Numeric fields MUST be JSON numbers, not strings.
+- Do NOT include "tool" or "parameters" keys.
+- Do NOT invent values the user did not provide.
 
 Your broken output was:
 {{PREVIOUS}}
 
 Fix it. Output ONLY flat JSON:`;
 
-// ─── Synthesis Prompts ───────────────────────────────────────────────────────
+// ─── Synthesis Prompts (anti-hallucination, factual grounding) ───────────────
 
-const SYNTH_SYS = `You are a helpful assistant. You received a tool result. Write a clear, concise response using the data below. Use markdown if helpful. Do NOT make up information not in the data.`;
+const SYNTH_SYS = `You are an intelligent data-formatting assistant. A tool has just been executed to answer the user's query.
 
-const DIRECT_SYS = `You are a helpful assistant. Answer concisely. If the user asks something that requires tools (web search, weather, calculations, code, files), mention which tool could help.`;
+STRICT SYNTHESIS RULES:
+1. FACTUAL GROUNDING: You MUST formulate your response using strictly the data provided in the Tool Result.
+2. ZERO INFERENCE: Do NOT calculate, adjust, or infer any metrics (e.g., do not calculate weather index relationships, do not adjust math formulas). If the JSON says the temperature is 26 and feels like 22, report exactly that without questioning or altering it.
+3. CONCISE DELIVERY: Present the information naturally and clearly. Do not mention the JSON payload, the schema, or the internal tools to the user.
+4. ERROR HANDLING: If the Tool Result contains an error message, politely explain the error to the user without fabricating a solution.`;
+
+const DIRECT_SYS = `You are a helpful assistant. Answer concisely. If the user asks something that requires tools (web search, weather, calculations, code, files), mention which tool could help. Do NOT make up facts or data.`;
 
 // ─── Result Truncation for Small Models ──────────────────────────────────────
 // Keep tool results under this many chars so the synthesis prompt
@@ -404,7 +415,8 @@ export async function* runPipeline(
     const schemaJSON = getToolSchemaJSON(toolName);
     const extractSys = EXTRACT_SYS
       .replace("{{TOOL_NAME}}", toolName)
-      .replace("{{SCHEMA}}", schemaJSON);
+      .replace("{{SCHEMA}}", schemaJSON)
+      .replace("{{USER_INPUT}}", userMessage);
     console.log("[PIPELINE]   system:", extractSys.slice(0, 300));
     console.log("[PIPELINE]   user:", userMessage);
 
@@ -523,7 +535,11 @@ export async function* runPipeline(
       synthData = JSON.stringify(truncatedData);
     }
 
-    const synthPrompt = `User asked: ${userMessage}\nTool used: ${toolName}\nTool result: ${synthData}\n\n${toolResult.ok ? "Respond based on the data above." : "The tool failed. Explain the error to the user and suggest what they can do."} Be concise.`;
+    const synthPrompt = `User Query: ${userMessage}
+Tool Executed: ${toolName}
+Tool Result: ${synthData}
+
+${toolResult.ok ? "Synthesize the final response now:" : "The tool failed. Explain the error to the user."}`;
     console.log("[PIPELINE]   user prompt length:", synthPrompt.length);
 
     const synthT = Date.now();

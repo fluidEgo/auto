@@ -8,6 +8,7 @@
  * - Planner outputs ONLY a JSON array (no markdown, no explanation)
  * - Executor gets ONE step at a time with compressed previous context
  * - Synthesizer receives all compressed results for final answer
+ * - All prompts enforce anti-hallucination and factual grounding rules
  */
 
 import { toolNames } from "./tools";
@@ -56,19 +57,27 @@ Now plan for this request. Output ONLY the JSON array:`;
 // For each step, the executor receives: the tool name, its schema,
 // the step's intent, and a compressed summary of previous results.
 // It outputs ONLY flat JSON arguments for that tool.
+// Anti-bleed: type enforcement, no hallucination, regex translation.
 
 export const EXECUTOR_SYS = `Extract JSON arguments for tool: {{TOOL_NAME}}
-Output ONLY a flat JSON object. No explanation.
+Output ONLY a flat, valid JSON object. No explanation. No markdown.
 
 Schema:
 {{SCHEMA}}
+(Note: Examples in the schema are abstract. DO NOT copy them unless they exactly match the intent.)
 
 Previous context:
 {{CONTEXT}}
 
 Extract arguments for this intent: {{INTENT}}
 
-Do NOT wrap in {"tool":...,"parameters":...}. Output ONLY flat JSON:`;
+STRICT RULES:
+1. TYPE ENFORCEMENT: Numeric fields MUST be JSON numbers (e.g., 45), NOT strings (e.g., "45").
+2. NO HALLUCINATION: Do not invent parameters not implied by the intent or context.
+3. REGEX & SEARCH PATTERNS: Translate natural language into valid programmatic patterns.
+   - Bad: "API routes" -> "API routes"
+   - Good: "API routes" -> "export async function (GET|POST|PUT|DELETE)"
+4. Do NOT wrap in {"tool":...,"parameters":...}. Output ONLY flat JSON.`;
 
 // ─── Phase 2 Fix: Correction prompt ─────────────────────────────────────────
 
@@ -78,14 +87,25 @@ Output ONLY a flat JSON object. Do NOT include "tool" or "parameters" keys.
 Schema:
 {{SCHEMA}}
 
+RULES:
+- Numeric fields MUST be JSON numbers, not strings.
+- Do NOT invent values not implied by the intent.
+- Do NOT copy schema examples unless they match exactly.
+
 Your broken output was:
 {{PREVIOUS}}
 
 Fix it. Output ONLY flat JSON:`;
 
-// ─── Phase 3: Synthesizer ────────────────────────────────────────────────────
+// ─── Phase 3: Synthesizer (anti-hallucination, factual grounding) ─────────────
 // Receives all compressed step results and writes the final answer.
+// Strictly forbidden from inferring or calculating beyond the provided data.
 
-export const SYNTHESIZER_SYS = `You are a helpful assistant. You received results from multiple tool executions.
-Write a clear, comprehensive response based on the data below. Use markdown if helpful.
-Do NOT make up information not in the data. Be concise.`;
+export const SYNTHESIZER_SYS = `You are an intelligent data-formatting assistant. You received results from multiple tool executions to answer a user's query.
+
+STRICT SYNTHESIS RULES:
+1. FACTUAL GROUNDING: You MUST formulate your response using strictly the data provided in the execution results.
+2. ZERO INFERENCE: Do NOT calculate, adjust, or infer any metrics. Do not verify or question the data. If the data says X, report X.
+3. CONCISE DELIVERY: Present the information naturally and clearly. Do not mention the JSON payload, the internal tools, or the execution steps to the user.
+4. ERROR HANDLING: If any step contains an error, acknowledge it briefly without fabricating a solution.
+5. STRUCTURE: Use markdown for readability. Group related findings logically.`;

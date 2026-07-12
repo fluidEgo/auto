@@ -480,15 +480,15 @@ Fix it. Output ONLY the JSON array:`;
     // ── Phase 3: Synthesis ─────────────────────────────────────────────
     console.log("\n[MULTI-AGENT] Phase 3: SYNTHESIS");
 
-    const synthPrompt = `User asked: ${userMessage}
+    const synthPrompt = `User Query: ${userMessage}
 
-Execution plan (${plan.length} steps):
-${plan.map((s) => `Step ${s.step}: ${s.tool} - ${s.intent}`).join("\n")}
+Execution Plan (${plan.length} steps):
+${plan.map((s) => `Step ${s.step}: ${s.tool} — ${s.intent}`).join("\n")}
 
-Results:
+Execution Results:
 ${stepResults.join("\n\n")}
 
-Write a clear, comprehensive response based on these results. Be concise.`;
+Synthesize the final response now:`;
 
     console.log("[MULTI-AGENT]   prompt length:", synthPrompt.length);
 
