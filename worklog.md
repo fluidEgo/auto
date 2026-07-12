@@ -1,0 +1,24 @@
+---
+Task ID: 1
+Agent: Main Agent
+Task: Build AI Agent MVP with Tool-RAG pipeline architecture
+
+Work Log:
+- Read NitroStack documentation (README.md, README2.md, README3.md) for architecture context
+- Initialized fullstack dev environment (Next.js 16 + TypeScript + TailwindCSS + shadcn/ui)
+- Created `src/lib/mcp-server.ts` — 3 MCP tools (get_weather, search_knowledge_base, calculate_math) with Zod schemas, tool registry, JIT schema extraction
+- Created `src/lib/llm-client.ts` — Ollama client for Qwen-3B with streaming, auto-fallback to simulation mode when Ollama is unreachable
+- Created `src/lib/agent-pipeline.ts` — 4-step state machine (Route → Extract → Execute → Synthesize) with minimal prompts (<100 tokens each), JSON hallucination fallback retry, and SSE streaming generator
+- Created `src/app/api/chat/route.ts` — SSE streaming endpoint with step/token/done event types
+- Built `src/app/page.tsx` — OpenWebUI-inspired chat UI with pipeline step badges, tool call cards, settings panel, quick prompts
+- Updated layout.tsx and globals.css with custom scrollbar and animation styles
+- Fixed simulation mode JSON extraction bug (greedy regex capturing trailing text)
+- Verified all 3 tool flows via agent-browser: weather (Tokyo), math (2^10 + sqrt(144) = 1036), knowledge search (Tool-RAG)
+- Lint passes with 0 errors, 0 warnings
+
+Stage Summary:
+- Full-stack MVP running at localhost:3000 with simulation mode
+- All 4 pipeline steps render as colored badges with timing (e.g., Routing 250ms → Extracting 349ms → Executing → Done 1467ms)
+- Tool call cards expandable showing arguments + raw JSON result
+- Settings panel with Architecture, Model, MCP Tools, How It Works sections
+- Ready for Ollama connection (set OLLAMA_BASE_URL + OLLAMA_MODEL env vars)
