@@ -1,0 +1,990 @@
+     1→"use client";
+     2→
+     3→import React, { useState, useRef, useEffect, useCallback } from "react";
+     4→import { motion, AnimatePresence } from "framer-motion";
+     5→import {
+     6→  Send,
+     7→  Bot,
+     8→  User,
+     9→  Settings,
+    10→  ChevronRight,
+    11→  ChevronDown,
+    12→  Zap,
+    13→  Search,
+    14→  Calculator,
+    15→  Cloud,
+    16→  Info,
+    17→  X,
+    18→  Loader2,
+    19→  Copy,
+    20→  Check,
+    21→  Trash2,
+    22→  MessageSquare,
+    23→  Cpu,
+    24→  Globe,
+    25→} from "lucide-react";
+    26→import { Button } from "@/components/ui/button";
+    27→import { Textarea } from "@/components/ui/textarea";
+    28→import { ScrollArea } from "@/components/ui/scroll-area";
+    29→import { Badge } from "@/components/ui/badge";
+    30→import { Separator } from "@/components/ui/separator";
+    31→import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+    32→
+    33→// ─── Types ───────────────────────────────────────────────────────────────────
+    34→
+    35→interface PipelineStep {
+    36→  stage: string;
+    37→  label: string;
+    38→  icon: string;
+    39→  detail?: string;
+    40→  timestamp: number;
+    41→  durationMs?: number;
+    42→}
+    43→
+    44→interface Message {
+    45→  id: string;
+    46→  role: "user" | "assistant";
+    47→  content: string;
+    48→  steps?: PipelineStep[];
+    49→  toolUsed?: string | null;
+    50→  toolArgs?: Record<string, unknown> | null;
+    51→  toolResult?: unknown;
+    52→  error?: string;
+    53→  isStreaming?: boolean;
+    54→  model?: string;
+    55→}
+    56→
+    57→interface ModelInfo {
+    58→  id: string;
+    59→  name: string;
+    60→  size?: string;
+    61→  tag?: string | null;
+    62→}
+    63→
+    64→interface ServerStatus {
+    65→  status: string;
+    66→  ollamaAvailable: boolean;
+    67→  simulationMode: boolean;
+    68→  currentModel: string;
+    69→  models: ModelInfo[];
+    70→  tools: string[];
+    71→  architecture: string;
+    72→}
+    73→
+    74→// ─── Model Picker Component ───────────────────────────────────────────────────
+    75→
+    76→function ModelPicker({
+    77→  models,
+    78→  selectedModel,
+    79→  onSelectModel,
+    80→  ollamaAvailable,
+    81→}: {
+    82→  models: ModelInfo[];
+    83→  selectedModel: string;
+    84→  onSelectModel: (model: string) => void;
+    85→  ollamaAvailable: boolean;
+    86→}) {
+    87→  const [open, setOpen] = useState(false);
+    88→  const ref = useRef<HTMLDivElement>(null);
+    89→
+    90→  // Close on outside click
+    91→  useEffect(() => {
+    92→    const handler = (e: MouseEvent) => {
+    93→      if (ref.current && !ref.current.contains(e.target as Node)) {
+    94→        setOpen(false);
+    95→      }
+    96→    };
+    97→    document.addEventListener("mousedown", handler);
+    98→    return () => document.removeEventListener("mousedown", handler);
+    99→  }, []);
+   100→
+   101→  const selected = models.find((m) => m.id === selectedModel);
+   102→  const displayName = selected
+   103→    ? selected.name.replace(/:/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+   104→    : selectedModel;
+   105→
+   106→  return (
+   107→    <div ref={ref} className="relative">
+   108→      <button
+   109→        onClick={() => setOpen(!open)}
+   110→        className="flex items-center gap-1.5 text-xs bg-muted/50 hover:bg-muted/80 border border-border/60 rounded-lg px-2.5 py-1.5 transition-colors"
+   111→      >
+   112→        <Cpu className="w-3 h-3 text-muted-foreground" />
+   113→        <span className="max-w-[120px] sm:max-w-[180px] truncate font-medium">{displayName}</span>
+   114→        <ChevronDown className={`w-3 h-3 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
+   115→      </button>
+   116→
+   117→      <AnimatePresence>
+   118→        {open && (
+   119→          <motion.div
+   120→            initial={{ opacity: 0, y: -4, scale: 0.95 }}
+   121→            animate={{ opacity: 1, y: 0, scale: 1 }}
+   122→            exit={{ opacity: 0, y: -4, scale: 0.95 }}
+   123→            transition={{ duration: 0.15 }}
+   124→            className="absolute top-full left-0 mt-1.5 w-64 bg-popover border border-border rounded-xl shadow-lg z-50 overflow-hidden"
+   125→          >
+   126→            <div className="px-3 py-2 border-b border-border/60">
+   127→              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+   128→                {ollamaAvailable ? "Ollama Models" : "Available Models (Simulation)"}
+   129→              </p>
+   130→            </div>
+   131→            <div className="max-h-64 overflow-y-auto p-1">
+   132→              {models.map((model) => {
+   133→                const isActive = model.id === selectedModel;
+   134→                const name = model.name.replace(/:/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+   135→                return (
+   136→                  <button
+   137→                    key={model.id}
+   138→                    onClick={() => {
+   139→                      onSelectModel(model.id);
+   140→                      setOpen(false);
+   141→                    }}
+   142→                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left transition-colors text-xs ${
+   143→                      isActive
+   144→                        ? "bg-primary text-primary-foreground"
+   145→                        : "hover:bg-muted/60"
+   146→                    }`}
+   147→                  >
+   148→                    <div className="flex items-center gap-2 min-w-0">
+   149→                      <Cpu className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-primary-foreground/80" : "text-muted-foreground"}`} />
+   150→                      <div className="min-w-0">
+   151→                        <p className="font-medium truncate">{name}</p>
+   152→                        <p className={`text-[10px] ${isActive ? "text-primary-foreground/60" : "text-muted-foreground"}`}>
+   153→                          {model.id}
+   154→                        </p>
+   155→                      </div>
+   156→                    </div>
+   157→                    <div className="flex items-center gap-1.5 shrink-0">
+   158→                      {model.size && (
+   159→                        <span className={`text-[10px] ${isActive ? "text-primary-foreground/60" : "text-muted-foreground"}`}>
+   160→                          {model.size}
+   161→                        </span>
+   162→                      )}
+   163→                      {model.tag === "recommended" && (
+   164→                        <Badge
+   165→                          variant="secondary"
+   166→                          className={`text-[9px] px-1.5 py-0 h-4 ${
+   167→                            isActive ? "bg-primary-foreground/20 text-primary-foreground" : ""
+   168→                          }`}
+   169→                        >
+   170→                          Default
+   171→                        </Badge>
+   172→                      )}
+   173→                      {isActive && (
+   174→                        <Check className="w-3.5 h-3.5" />
+   175→                      )}
+   176→                    </div>
+   177→                  </button>
+   178→                );
+   179→              })}
+   180→            </div>
+   181→            {!ollamaAvailable && (
+   182→              <div className="px-3 py-2 border-t border-border/60">
+   183→                <p className="text-[10px] text-amber-600 dark:text-amber-400">
+   184→                  Ollama offline — models are simulated. Connect Ollama to use live inference.
+   185→                </p>
+   186→              </div>
+   187→            )}
+   188→          </motion.div>
+   189→        )}
+   190→      </AnimatePresence>
+   191→    </div>
+   192→  );
+   193→}
+   194→
+   195→// ─── Pipeline Step Badge Component ────────────────────────────────────────────
+   196→
+   197→function PipelineSteps({ steps }: { steps: PipelineStep[] }) {
+   198→  if (!steps || steps.length === 0) return null;
+   199→
+   200→  return (
+   201→    <div className="mb-3">
+   202→      <div className="flex items-center flex-wrap gap-1.5">
+   203→        {steps.map((step, i) => (
+   204→          <React.Fragment key={`${step.stage}-${i}-${step.timestamp}`}>
+   205→            <TooltipProvider delayDuration={300}>
+   206→              <Tooltip>
+   207→                <TooltipTrigger asChild>
+   208→                  <motion.div
+   209→                    initial={{ opacity: 0, scale: 0.8 }}
+   210→                    animate={{ opacity: 1, scale: 1 }}
+   211→                    transition={{ duration: 0.3, delay: i * 0.05 }}
+   212→                    className="flex items-center gap-1.5"
+   213→                  >
+   214→                    <Badge
+   215→                      variant="outline"
+   216→                      className={`
+   217→                        text-xs py-0.5 px-2 border font-mono select-none
+   218→                        ${step.stage === "error" ? "border-red-500/50 bg-red-500/10 text-red-400" : ""}
+   219→                        ${step.stage === "done" ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400" : ""}
+   220→                        ${step.stage === "routing" ? "border-amber-500/50 bg-amber-500/10 text-amber-400" : ""}
+   221→                        ${step.stage === "extracting" ? "border-blue-400/50 bg-blue-400/10 text-blue-400" : ""}
+   222→                        ${step.stage === "executing" ? "border-purple-400/50 bg-purple-400/10 text-purple-400" : ""}
+   223→                        ${step.stage === "synthesizing" ? "border-cyan-400/50 bg-cyan-400/10 text-cyan-400" : ""}
+   224→                        ${step.stage === "direct" ? "border-slate-400/50 bg-slate-400/10 text-slate-400" : ""}
+   225→                      `}
+   226→                    >
+   227→                      <span className="text-[10px]">{step.icon}</span>
+   228→                      <span>{step.label}</span>
+   229→                      {step.durationMs != null && step.durationMs > 0 && (
+   230→                        <span className="text-[10px] opacity-60 ml-1">{step.durationMs}ms</span>
+   231→                      )}
+   232→                    </Badge>
+   233→                  </motion.div>
+   234→                </TooltipTrigger>
+   235→                <TooltipContent side="bottom" className="max-w-xs text-xs">
+   236→                  {step.detail || step.label}
+   237→                </TooltipContent>
+   238→              </Tooltip>
+   239→            </TooltipProvider>
+   240→            {i < steps.length - 1 && (
+   241→              <ChevronRight className="w-3 h-3 text-muted-foreground/40 shrink-0" />
+   242→            )}
+   243→          </React.Fragment>
+   244→        ))}
+   245→      </div>
+   246→    </div>
+   247→  );
+   248→}
+   249→
+   250→// ─── Tool Call Card (expanded view) ──────────────────────────────────────────
+   251→
+   252→function ToolCallCard({
+   253→  toolUsed,
+   254→  toolArgs,
+   255→  toolResult,
+   256→  modelUsed,
+   257→}: {
+   258→  toolUsed: string;
+   259→  toolArgs: Record<string, unknown> | null;
+   260→  toolResult: unknown;
+   261→  modelUsed?: string;
+   262→}) {
+   263→  const [expanded, setExpanded] = useState(false);
+   264→
+   265→  const toolIcons: Record<string, React.ReactNode> = {
+   266→    get_weather: <Cloud className="w-4 h-4" />,
+   267→    search_knowledge_base: <Search className="w-4 h-4" />,
+   268→    calculate_math: <Calculator className="w-4 h-4" />,
+   269→  };
+   270→
+   271→  return (
+   272→    <div className="my-2 rounded-lg border border-border/50 bg-muted/30 overflow-hidden">
+   273→      <button
+   274→        onClick={() => setExpanded(!expanded)}
+   275→        className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-muted/50 transition-colors text-left"
+   276→      >
+   277→        {toolIcons[toolUsed] || <Zap className="w-4 h-4" />}
+   278→        <span className="font-medium font-mono text-xs">{toolUsed}</span>
+   279→        <span className="text-muted-foreground text-xs">
+   280→          {toolArgs ? Object.entries(toolArgs).map(([k, v]) => `${k}="${v}"`).join(", ") : ""}
+   281→        </span>
+   282→        {modelUsed && (
+   283→          <Badge variant="outline" className="text-[10px] py-0 px-1.5 ml-auto mr-1 border-border/40 text-muted-foreground">
+   284→            {modelUsed}
+   285→          </Badge>
+   286→        )}
+   287→        <ChevronRight
+   288→          className={`w-3.5 h-3.5 text-muted-foreground transition-transform ${expanded ? "rotate-90" : ""}`}
+   289→        />
+   290→      </button>
+   291→      <AnimatePresence>
+   292→        {expanded && (
+   293→          <motion.div
+   294→            initial={{ height: 0, opacity: 0 }}
+   295→            animate={{ height: "auto", opacity: 1 }}
+   296→            exit={{ height: 0, opacity: 0 }}
+   297→            transition={{ duration: 0.2 }}
+   298→            className="overflow-hidden"
+   299→          >
+   300→            <Separator />
+   301→            <div className="px-3 py-2">
+   302→              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1">Result</p>
+   303→              <pre className="text-xs font-mono text-foreground/80 bg-muted/50 rounded p-2 overflow-x-auto max-h-40 whitespace-pre-wrap">
+   304→                {JSON.stringify(toolResult, null, 2)}
+   305→              </pre>
+   306→            </div>
+   307→          </motion.div>
+   308→        )}
+   309→      </AnimatePresence>
+   310→    </div>
+   311→  );
+   312→}
+   313→
+   314→// ─── Message Bubble ───────────────────────────────────────────────────────────
+   315→
+   316→function MessageBubble({
+   317→  message,
+   318→  onCopy,
+   319→}: {
+   320→  message: Message;
+   321→  onCopy: (text: string) => void;
+   322→}) {
+   323→  const isUser = message.role === "user";
+   324→
+   325→  return (
+   326→    <motion.div
+   327→      initial={{ opacity: 0, y: 10 }}
+   328→      animate={{ opacity: 1, y: 0 }}
+   329→      transition={{ duration: 0.3 }}
+   330→      className={`flex gap-3 ${isUser ? "justify-end" : ""}`}
+   331→    >
+   332→      {!isUser && (
+   333→        <div className="shrink-0 mt-0.5">
+   334→          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-sm">
+   335→            <Bot className="w-4 h-4 text-white" />
+   336→          </div>
+   337→        </div>
+   338→      )}
+   339→
+   340→      <div className={`max-w-[85%] md:max-w-[75%] ${isUser ? "order-first" : ""}`}>
+   341→        {message.role === "assistant" && message.steps && message.steps.length > 0 && (
+   342→          <PipelineSteps steps={message.steps} />
+   343→        )}
+   344→
+   345→        <div
+   346→          className={`
+   347→            rounded-2xl px-4 py-3 text-sm leading-relaxed
+   348→            ${isUser
+   349→              ? "bg-primary text-primary-foreground rounded-br-md"
+   350→              : "bg-card border border-border/60 rounded-bl-md"
+   351→            }
+   352→          `}
+   353→        >
+   354→          {message.isStreaming && !message.content ? (
+   355→            <div className="flex items-center gap-2 text-muted-foreground">
+   356→              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+   357→              <span className="text-xs">Thinking...</span>
+   358→            </div>
+   359→          ) : (
+   360→            <div className="whitespace-pre-wrap break-words">
+   361→              {message.content}
+   362→              {message.isStreaming && (
+   363→                <span className="inline-block w-1.5 h-4 bg-foreground/60 ml-0.5 animate-pulse rounded-sm" />
+   364→              )}
+   365→            </div>
+   366→          )}
+   367→        </div>
+   368→
+   369→        {!isUser && message.toolUsed && !message.isStreaming && (
+   370→          <ToolCallCard
+   371→            toolUsed={message.toolUsed}
+   372→            toolArgs={message.toolArgs}
+   373→            toolResult={message.toolResult}
+   374→            modelUsed={message.model}
+   375→          />
+   376→        )}
+   377→
+   378→        {!isUser && !message.isStreaming && message.content && (
+   379→          <div className="flex items-center gap-1 mt-1 ml-1">
+   380→            <button
+   381→              onClick={() => onCopy(message.content)}
+   382→              className="text-muted-foreground/50 hover:text-muted-foreground transition-colors p-1 rounded"
+   383→              title="Copy response"
+   384→            >
+   385→              <Copy className="w-3 h-3" />
+   386→            </button>
+   387→          </div>
+   388→        )}
+   389→      </div>
+   390→
+   391→      {isUser && (
+   392→        <div className="shrink-0 mt-0.5">
+   393→          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-slate-600 to-slate-800 flex items-center justify-center shadow-sm">
+   394→            <User className="w-4 h-4 text-white" />
+   395→          </div>
+   396→        </div>
+   397→      )}
+   398→    </motion.div>
+   399→  );
+   400→}
+   401→
+   402→// ─── Settings Panel ───────────────────────────────────────────────────────────
+   403→
+   404→function SettingsPanel({
+   405→  status,
+   406→  currentModel,
+   407→  onClose,
+   408→}: {
+   409→  status: ServerStatus | null;
+   410→  currentModel: string;
+   411→  onClose: () => void;
+   412→}) {
+   413→  return (
+   414→    <motion.div
+   415→      initial={{ x: 320, opacity: 0 }}
+   416→      animate={{ x: 0, opacity: 1 }}
+   417→      exit={{ x: 320, opacity: 0 }}
+   418→      transition={{ type: "spring", damping: 25, stiffness: 250 }}
+   419→      className="absolute inset-y-0 right-0 w-80 bg-card border-l border-border/60 z-20 flex flex-col"
+   420→    >
+   421→      <div className="flex items-center justify-between px-4 py-3 border-b border-border/60">
+   422→        <h2 className="font-semibold text-sm flex items-center gap-2">
+   423→          <Settings className="w-4 h-4" />
+   424→          Settings
+   425→        </h2>
+   426→        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onClose}>
+   427→          <X className="w-4 h-4" />
+   428→        </Button>
+   429→      </div>
+   430→
+   431→      <ScrollArea className="flex-1">
+   432→        <div className="p-4 space-y-6">
+   433→          {/* Architecture */}
+   434→          <section>
+   435→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   436→              Architecture
+   437→            </h3>
+   438→            <div className="space-y-3">
+   439→              <div className="flex items-center gap-2 text-sm">
+   440→                <Cpu className="w-4 h-4 text-amber-500" />
+   441→                <span>Tool-RAG Pipeline</span>
+   442→              </div>
+   443→              <div className="text-xs text-muted-foreground bg-muted/50 rounded-lg p-3 font-mono space-y-1">
+   444→                <p>Route → Extract → Execute → Synthesize</p>
+   445→                <p className="text-muted-foreground/70">JIT schema injection per tool</p>
+   446→                <p className="text-muted-foreground/70">Minimal prompts (&lt;100 tokens each)</p>
+   447→              </div>
+   448→            </div>
+   449→          </section>
+   450→
+   451→          <Separator />
+   452→
+   453→          {/* Model */}
+   454→          <section>
+   455→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   456→              Model
+   457→            </h3>
+   458→            <div className="space-y-2 text-sm">
+   459→              <div className="flex items-center justify-between">
+   460→                <span className="text-muted-foreground">Active Model</span>
+   461→                <code className="text-xs bg-muted/50 px-2 py-0.5 rounded">{currentModel}</code>
+   462→              </div>
+   463→              <div className="flex items-center justify-between">
+   464→                <span className="text-muted-foreground">Inference</span>
+   465→                <div className="flex items-center gap-1.5">
+   466→                  <div className={`w-2 h-2 rounded-full ${status?.ollamaAvailable ? "bg-emerald-500" : "bg-amber-500"}`} />
+   467→                  <span className="text-xs">{status?.ollamaAvailable ? "Ollama Live" : "Simulation Mode"}</span>
+   468→                </div>
+   469→              </div>
+   470→              <div className="flex items-center justify-between">
+   471→                <span className="text-muted-foreground">Endpoint</span>
+   472→                <code className="text-xs bg-muted/50 px-2 py-0.5 rounded">localhost:11434</code>
+   473→              </div>
+   474→              <p className="text-[11px] text-muted-foreground/70 pt-1">
+   475→                Switch models mid-chat using the picker in the header. Each message uses the currently selected model across all 4 pipeline stages.
+   476→              </p>
+   477→            </div>
+   478→          </section>
+   479→
+   480→          <Separator />
+   481→
+   482→          {/* Available Models */}
+   483→          <section>
+   484→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   485→              Available Models
+   486→            </h3>
+   487→            <div className="space-y-1.5">
+   488→              {status?.models.map((m) => {
+   489→                const isActive = m.id === currentModel;
+   490→                return (
+   491→                  <div
+   492→                    key={m.id}
+   493→                    className={`flex items-center justify-between p-2 rounded-lg transition-colors text-xs ${
+   494→                      isActive ? "bg-primary/10 border border-primary/20" : "bg-muted/30"
+   495→                    }`}
+   496→                  >
+   497→                    <div className="flex items-center gap-2">
+   498→                      <Cpu className={`w-3.5 h-3.5 ${isActive ? "text-primary" : "text-muted-foreground"}`} />
+   499→                      <span className="font-mono">{m.id}</span>
+   500→                    </div>
+   501→                    <div className="flex items-center gap-2">
+   502→                      {m.size && <span className="text-muted-foreground">{m.size}</span>}
+   503→                      {isActive && <Check className="w-3.5 h-3.5 text-primary" />}
+   504→                    </div>
+   505→                  </div>
+   506→                );
+   507→              })}
+   508→            </div>
+   509→          </section>
+   510→
+   511→          <Separator />
+   512→
+   513→          {/* Tools */}
+   514→          <section>
+   515→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   516→              MCP Tools
+   517→            </h3>
+   518→            <div className="space-y-2">
+   519→              {[
+   520→                { name: "get_weather", icon: <Cloud className="w-3.5 h-3.5" />, desc: "Weather for a location" },
+   521→                { name: "search_knowledge_base", icon: <Search className="w-3.5 h-3.5" />, desc: "Search knowledge base" },
+   522→                { name: "calculate_math", icon: <Calculator className="w-3.5 h-3.5" />, desc: "Evaluate math expression" },
+   523→              ].map((tool) => (
+   524→                <div
+   525→                  key={tool.name}
+   526→                  className="flex items-center gap-3 p-2 rounded-lg bg-muted/30 hover:bg-muted/50 transition-colors"
+   527→                >
+   528→                  <div className="text-muted-foreground">{tool.icon}</div>
+   529→                  <div>
+   530→                    <p className="text-xs font-mono font-medium">{tool.name}</p>
+   531→                    <p className="text-[11px] text-muted-foreground">{tool.desc}</p>
+   532→                  </div>
+   533→                </div>
+   534→              ))}
+   535→            </div>
+   536→          </section>
+   537→
+   538→          <Separator />
+   539→
+   540→          {/* How it works */}
+   541→          <section>
+   542→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   543→              How It Works
+   544→            </h3>
+   545→            <div className="text-xs text-muted-foreground space-y-2 leading-relaxed">
+   546→              <p>
+   547→                Instead of stuffing all tool schemas into one giant system prompt (which
+   548→                degrades 3B models), this agent uses <strong className="text-foreground">Tool-RAG</strong>:
+   549→              </p>
+   550→              <ol className="list-decimal list-inside space-y-1 pl-1">
+   551→                <li><strong className="text-foreground">Route</strong> — A micro-prompt classifies the intent</li>
+   552→                <li><strong className="text-foreground">Extract</strong> — Only the chosen tool&apos;s schema is injected</li>
+   553→                <li><strong className="text-foreground">Execute</strong> — Tool runs via MCP server</li>
+   554→                <li><strong className="text-foreground">Synthesize</strong> — Final LLM call generates the answer</li>
+   555→              </ol>
+   556→              <p>
+   557→                Each prompt stays under ~100 tokens, keeping the model sharp.
+   558→                If JSON extraction fails, a correction retry fires automatically.
+   559→              </p>
+   560→            </div>
+   561→          </section>
+   562→        </div>
+   563→      </ScrollArea>
+   564→    </motion.div>
+   565→  );
+   566→}
+   567→
+   568→// ─── Main Page Component ──────────────────────────────────────────────────────
+   569→
+   570→export default function Home() {
+   571→  const [messages, setMessages] = useState<Message[]>([]);
+   572→  const [input, setInput] = useState("");
+   573→  const [isLoading, setIsLoading] = useState(false);
+   574→  const [status, setStatus] = useState<ServerStatus | null>(null);
+   575→  const [selectedModel, setSelectedModel] = useState("qwen2.5:3b");
+   576→  const [showSettings, setShowSettings] = useState(false);
+   577→  const [copiedId, setCopiedId] = useState<string | null>(null);
+   578→  const messagesEndRef = useRef<HTMLDivElement>(null);
+   579→  const textareaRef = useRef<HTMLTextAreaElement>(null);
+   580→  const abortRef = useRef<AbortController | null>(null);
+   581→
+   582→  // Fetch server status (includes available models) on mount
+   583→  useEffect(() => {
+   584→    fetch("/api/chat")
+   585→      .then((r) => r.json())
+   586→      .then((data: ServerStatus) => {
+   587→        setStatus(data);
+   588→        if (data.currentModel) {
+   589→          setSelectedModel(data.currentModel);
+   590→        }
+   591→      })
+   592→      .catch(() => {});
+   593→  }, []);
+   594→
+   595→  // Auto-scroll to bottom
+   596→  const scrollToBottom = useCallback(() => {
+   597→    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+   598→  }, []);
+   599→
+   600→  useEffect(() => {
+   601→    scrollToBottom();
+   602→  }, [messages, scrollToBottom]);
+   603→
+   604→  // Handle copy
+   605→  const handleCopy = useCallback((text: string) => {
+   606→    navigator.clipboard.writeText(text);
+   607→  }, []);
+   608→
+   609→  // Send message
+   610→  const handleSend = useCallback(async () => {
+   611→    const trimmed = input.trim();
+   612→    if (!trimmed || isLoading) return;
+   613→
+   614→    setInput("");
+   615→    const userMsg: Message = {
+   616→      id: crypto.randomUUID(),
+   617→      role: "user",
+   618→      content: trimmed,
+   619→    };
+   620→
+   621→    const assistantId = crypto.randomUUID();
+   622→    const assistantMsg: Message = {
+   623→      id: assistantId,
+   624→      role: "assistant",
+   625→      content: "",
+   626→      steps: [],
+   627→      isStreaming: true,
+   628→      model: selectedModel,
+   629→    };
+   630→
+   631→    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+   632→    setIsLoading(true);
+   633→
+   634→    try {
+   635→      abortRef.current = new AbortController();
+   636→
+   637→      const response = await fetch("/api/chat", {
+   638→        method: "POST",
+   639→        headers: { "Content-Type": "application/json" },
+   640→        body: JSON.stringify({ message: trimmed, model: selectedModel }),
+   641→        signal: abortRef.current.signal,
+   642→      });
+   643→
+   644→      if (!response.ok || !response.body) {
+   645→        throw new Error(`HTTP ${response.status}`);
+   646→      }
+   647→
+   648→      const reader = response.body.getReader();
+   649→      const decoder = new TextDecoder();
+   650→      let buffer = "";
+   651→      let currentSteps: PipelineStep[] = [];
+   652→
+   653→      while (true) {
+   654→        const { done, value } = await reader.read();
+   655→        if (done) break;
+   656→
+   657→        buffer += decoder.decode(value, { stream: true });
+   658→        const lines = buffer.split("\n");
+   659→        buffer = lines.pop() || "";
+   660→
+   661→        for (const line of lines) {
+   662→          if (!line.startsWith("event:") && !line.startsWith("data:")) continue;
+   663→
+   664→          if (line.startsWith("event:")) {
+   665→            const eventType = line.slice(6).trim();
+   666→            const nextLine = lines[lines.indexOf(line) + 1];
+   667→            if (!nextLine?.startsWith("data:")) continue;
+   668→            const dataStr = nextLine.slice(5).trim();
+   669→
+   670→            if (eventType === "step") {
+   671→              try {
+   672→                const step: PipelineStep = JSON.parse(dataStr);
+   673→                // Update steps in real-time — replace last step of same stage
+   674→                currentSteps = currentSteps.filter((s) => s.stage !== step.stage);
+   675→                currentSteps.push(step);
+   676→                setMessages((prev) =>
+   677→                  prev.map((m) =>
+   678→                    m.id === assistantId ? { ...m, steps: [...currentSteps] } : m
+   679→                  )
+   680→                );
+   681→              } catch {
+   682→                // skip
+   683→              }
+   684→            } else if (eventType === "token") {
+   685→              try {
+   686→                const { content } = JSON.parse(dataStr);
+   687→                setMessages((prev) =>
+   688→                  prev.map((m) =>
+   689→                    m.id === assistantId
+   690→                      ? { ...m, content: m.content + content }
+   691→                      : m
+   692→                  )
+   693→                );
+   694→              } catch {
+   695→                // skip
+   696→              }
+   697→            } else if (eventType === "done") {
+   698→              try {
+   699→                const done = JSON.parse(dataStr);
+   700→                setMessages((prev) =>
+   701→                  prev.map((m) =>
+   702→                    m.id === assistantId
+   703→                      ? {
+   704→                          ...m,
+   705→                          content: done.response || m.content,
+   706→                          toolUsed: done.toolUsed,
+   707→                          toolArgs: done.toolArgs,
+   708→                          toolResult: done.toolResult,
+   709→                          steps: done.steps || currentSteps,
+   710→                          isStreaming: false,
+   711→                          error: done.error,
+   712→                          model: done.model || selectedModel,
+   713→                        }
+   714→                      : m
+   715→                  )
+   716→                );
+   717→              } catch {
+   718→                // skip
+   719→              }
+   720→            } else if (eventType === "error") {
+   721→              try {
+   722→                const { error } = JSON.parse(dataStr);
+   723→                setMessages((prev) =>
+   724→                  prev.map((m) =>
+   725→                    m.id === assistantId
+   726→                      ? {
+   727→                          ...m,
+   728→                          content: `Error: ${error}`,
+   729→                          isStreaming: false,
+   730→                          error,
+   731→                        }
+   732→                      : m
+   733→                  )
+   734→                );
+   735→              } catch {
+   736→                // skip
+   737→              }
+   738→            }
+   739→          }
+   740→        }
+   741→      }
+   742→    } catch (err) {
+   743→      if (err instanceof DOMException && err.name === "AbortError") return;
+   744→      setMessages((prev) =>
+   745→        prev.map((m) =>
+   746→          m.id === assistantId
+   747→            ? {
+   748→                ...m,
+   749→                content: "Connection error. Please try again.",
+   750→                isStreaming: false,
+   751→                error: "Connection failed",
+   752→              }
+   753→            : m
+   754→        )
+   755→      );
+   756→    } finally {
+   757→      setIsLoading(false);
+   758→      abortRef.current = null;
+   759→    }
+   760→  }, [input, isLoading, selectedModel]);
+   761→
+   762→  // Handle keyboard
+   763→  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+   764→    if (e.key === "Enter" && !e.shiftKey) {
+   765→      e.preventDefault();
+   766→      handleSend();
+   767→    }
+   768→  };
+   769→
+   770→  // Clear chat
+   771→  const handleClear = () => {
+   772→    if (isLoading && abortRef.current) {
+   773→      abortRef.current.abort();
+   774→    }
+   775→    setMessages([]);
+   776→    setIsLoading(false);
+   777→  };
+   778→
+   779→  const quickPrompts = [
+   780→    { text: "What's the weather in Tokyo?", icon: <Cloud className="w-3.5 h-3.5" /> },
+   781→    { text: "Calculate 2^10 + sqrt(144)", icon: <Calculator className="w-3.5 h-3.5" /> },
+   782→    { text: "Search for Tool-RAG architecture", icon: <Search className="w-3.5 h-3.5" /> },
+   783→  ];
+   784→
+   785→  return (
+   786→    <div className="h-screen flex flex-col bg-background text-foreground overflow-hidden">
+   787→      {/* ─── Header ─────────────────────────────────────────────── */}
+   788→      <header className="shrink-0 border-b border-border/60 bg-card/80 backdrop-blur-sm z-10">
+   789→        <div className="flex items-center justify-between px-4 py-2.5">
+   790→          <div className="flex items-center gap-3">
+   791→            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center">
+   792→              <Zap className="w-4 h-4 text-white" />
+   793→            </div>
+   794→            <div>
+   795→              <h1 className="text-sm font-semibold leading-tight">Agent Pipeline</h1>
+   796→              <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+   797→                <span>Tool-RAG</span>
+   798→                <div className={`w-1.5 h-1.5 rounded-full ${status?.ollamaAvailable ? "bg-emerald-500" : "bg-amber-500"}`} />
+   799→                <span>{status?.ollamaAvailable ? "Live" : "Simulated"}</span>
+   800→              </div>
+   801→            </div>
+   802→          </div>
+   803→
+   804→          {/* Center: Model Picker */}
+   805→          <div className="hidden sm:block absolute left-1/2 -translate-x-1/2">
+   806→            {status && (
+   807→              <ModelPicker
+   808→                models={status.models}
+   809→                selectedModel={selectedModel}
+   810→                onSelectModel={setSelectedModel}
+   811→                ollamaAvailable={status.ollamaAvailable}
+   812→              />
+   813→            )}
+   814→          </div>
+   815→
+   816→          <div className="flex items-center gap-1">
+   817→            {/* Mobile model picker (icon only, tap to cycle) */}
+   818→            <div className="sm:hidden">
+   819→              {status && (
+   820→                <ModelPicker
+   821→                  models={status.models}
+   822→                  selectedModel={selectedModel}
+   823→                  onSelectModel={setSelectedModel}
+   824→                  ollamaAvailable={status.ollamaAvailable}
+   825→                />
+   826→              )}
+   827→            </div>
+   828→            {messages.length > 0 && (
+   829→              <TooltipProvider>
+   830→                <Tooltip>
+   831→                  <TooltipTrigger asChild>
+   832→                    <Button
+   833→                      variant="ghost"
+   834→                      size="icon"
+   835→                      className="h-8 w-8 text-muted-foreground hover:text-foreground"
+   836→                      onClick={handleClear}
+   837→                    >
+   838→                      <Trash2 className="w-4 h-4" />
+   839→                    </Button>
+   840→                  </TooltipTrigger>
+   841→                  <TooltipContent>Clear chat</TooltipContent>
+   842→                </Tooltip>
+   843→              </TooltipProvider>
+   844→            )}
+   845→            <TooltipProvider>
+   846→              <Tooltip>
+   847→                <TooltipTrigger asChild>
+   848→                  <Button
+   849→                    variant="ghost"
+   850→                    size="icon"
+   851→                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
+   852→                    onClick={() => setShowSettings(!showSettings)}
+   853→                  >
+   854→                    <Settings className="w-4 h-4" />
+   855→                  </Button>
+   856→                </TooltipTrigger>
+   857→                <TooltipContent>Settings & Info</TooltipContent>
+   858→              </Tooltip>
+   859→            </TooltipProvider>
+   860→          </div>
+   861→        </div>
+   862→      </header>
+   863→
+   864→      {/* ─── Main Area ──────────────────────────────────────────── */}
+   865→      <div className="flex-1 relative overflow-hidden">
+   866→        {/* Chat Messages */}
+   867→        <div className="absolute inset-0">
+   868→          <ScrollArea className="h-full">
+   869→            <div className="max-w-3xl mx-auto px-4 py-6 space-y-6">
+   870→              {/* Empty State */}
+   871→              {messages.length === 0 && (
+   872→                <motion.div
+   873→                  initial={{ opacity: 0, y: 20 }}
+   874→                  animate={{ opacity: 1, y: 0 }}
+   875→                  transition={{ duration: 0.5 }}
+   876→                  className="flex flex-col items-center justify-center min-h-[60vh] text-center"
+   877→                >
+   878→                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center mb-6 shadow-lg">
+   879→                    <Bot className="w-8 h-8 text-white" />
+   880→                  </div>
+   881→                  <h2 className="text-xl font-semibold mb-2">Tool-RAG Agent Pipeline</h2>
+   882→                  <p className="text-sm text-muted-foreground max-w-md mb-8">
+   883→                    Powered by a 4-step state machine architecture designed for small language models.
+   884→                    Each step uses minimal context to keep the model sharp.
+   885→                  </p>
+   886→
+   887→                  {/* Pipeline visualization */}
+   888→                  <div className="flex items-center gap-2 mb-8 text-xs text-muted-foreground">
+   889→                    {[
+   890→                      { icon: "🤔", label: "Route" },
+   891→                      { icon: "🛠️", label: "Extract" },
+   892→                      { icon: "⚙️", label: "Execute" },
+   893→                      { icon: "✨", label: "Synthesize" },
+   894→                    ].map((step, i) => (
+   895→                      <React.Fragment key={step.label}>
+   896→                        <div className="flex items-center gap-1.5 bg-muted/50 rounded-full px-3 py-1.5">
+   897→                          <span>{step.icon}</span>
+   898→                          <span>{step.label}</span>
+   899→                        </div>
+   900→                        {i < 3 && <ChevronRight className="w-3 h-3 text-muted-foreground/40" />}
+   901→                      </React.Fragment>
+   902→                    ))}
+   903→                  </div>
+   904→
+   905→                  {/* Quick prompts */}
+   906→                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full max-w-lg">
+   907→                    {quickPrompts.map((qp) => (
+   908→                      <button
+   909→                        key={qp.text}
+   910→                        onClick={() => {
+   911→                          setInput(qp.text);
+   912→                          textareaRef.current?.focus();
+   913→                        }}
+   914→                        className="flex items-center gap-2 text-left text-xs bg-card border border-border/60 rounded-lg px-3 py-2.5 hover:bg-muted/50 hover:border-border transition-all group"
+   915→                      >
+   916→                        <span className="text-muted-foreground group-hover:text-foreground transition-colors">
+   917→                          {qp.icon}
+   918→                        </span>
+   919→                        <span className="text-muted-foreground group-hover:text-foreground transition-colors truncate">
+   920→                          {qp.text}
+   921→                        </span>
+   922→                      </button>
+   923→                    ))}
+   924→                  </div>
+   925→                </motion.div>
+   926→              )}
+   927→
+   928→              {/* Messages */}
+   929→              {messages.map((msg) => (
+   930→                <MessageBubble key={msg.id} message={msg} onCopy={handleCopy} />
+   931→              ))}
+   932→              <div ref={messagesEndRef} />
+   933→            </div>
+   934→          </ScrollArea>
+   935→        </div>
+   936→
+   937→        {/* Settings Panel */}
+   938→        <AnimatePresence>
+   939→          {showSettings && (
+   940→            <SettingsPanel
+   941→              status={status}
+   942→              currentModel={selectedModel}
+   943→              onClose={() => setShowSettings(false)}
+   944→            />
+   945→          )}
+   946→        </AnimatePresence>
+   947→      </div>
+   948→
+   949→      {/* ─── Input Area ─────────────────────────────────────────── */}
+   950→      <div className="shrink-0 border-t border-border/60 bg-card/80 backdrop-blur-sm">
+   951→        <div className="max-w-3xl mx-auto px-4 py-3">
+   952→          <div className="flex items-end gap-2">
+   953→            <div className="flex-1 relative">
+   954→              <Textarea
+   955→                ref={textareaRef}
+   956→                value={input}
+   957→                onChange={(e) => setInput(e.target.value)}
+   958→                onKeyDown={handleKeyDown}
+   959→                placeholder="Ask about weather, search knowledge, or calculate math..."
+   960→                disabled={isLoading}
+   961→                className="min-h-[44px] max-h-[200px] resize-none rounded-xl border-border/60 bg-background pr-12 text-sm py-3"
+   962→                rows={1}
+   963→              />
+   964→              <Button
+   965→                size="icon"
+   966→                onClick={handleSend}
+   967→                disabled={!input.trim() || isLoading}
+   968→                className="absolute right-2 bottom-1.5 h-8 w-8 rounded-lg"
+   969→              >
+   970→                {isLoading ? (
+   971→                  <Loader2 className="w-4 h-4 animate-spin" />
+   972→                ) : (
+   973→                  <Send className="w-4 h-4" />
+   974→                )}
+   975→              </Button>
+   976→            </div>
+   977→          </div>
+   978→          <p className="text-[11px] text-muted-foreground/60 mt-1.5 text-center">
+   979→            Tool-RAG Architecture · Route → Extract → Execute → Synthesize
+   980→            {status?.simulationMode && (
+   981→              <span className="ml-2 text-amber-500/80">
+   982→                · Simulation Mode
+   983→              </span>
+   984→            )}
+   985→          </p>
+   986→        </div>
+   987→      </div>
+   988→    </div>
+   989→  );
+   990→}
