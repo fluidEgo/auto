@@ -22,3 +22,24 @@ Stage Summary:
 - Tool call cards expandable showing arguments + raw JSON result
 - Settings panel with Architecture, Model, MCP Tools, How It Works sections
 - Ready for Ollama connection (set OLLAMA_BASE_URL + OLLAMA_MODEL env vars)
+---
+Task ID: 2
+Agent: Main Agent
+Task: Add runtime model picker - switch models mid-chat
+
+Work Log:
+- Added listModels() to llm-client.ts - fetches from Ollama /api/tags live, falls back to 6 preset models
+- Added configWithModel() helper and resetSimulationFlag() for per-request model override
+- Threaded modelName parameter through runPipeline() and runPipelineStreaming() - all 4 stages use selected model
+- Updated /api/chat POST to accept model from request body, GET returns models array
+- Built ModelPicker component - dropdown with animation, model sizes, Default badge, active checkmark
+- Picker positioned in header center (desktop), left of actions (mobile)
+- Model passed with every POST request - each message can use a different model
+- Tool call cards show model badge
+- Settings panel updated with Active Model display and Available Models list
+- Verified mid-chat switching: msg1 with deepseek-r1:1.5b, msg2 with llama3.2:3b
+
+Stage Summary:
+- Full runtime model switching works - picker in header, per-message model selection
+- 6 models available in simulation mode, live Ollama models when connected
+- Lint clean, browser verified

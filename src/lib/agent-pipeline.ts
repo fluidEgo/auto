@@ -13,7 +13,7 @@
  * Includes a hallucination fallback: if JSON extraction fails, retry once.
  */
 
-import { callLLM, streamLLM, checkOllamaAvailable, setSimulationMode } from "./llm-client";
+import { callLLM, streamLLM, checkOllamaAvailable, setSimulationMode, configWithModel, resetSimulationFlag } from "./llm-client";
 import {
   getRoutingManifest,
   getToolSchemaAsJson,
@@ -41,6 +41,7 @@ export interface PipelineResult {
   toolArgs: Record<string, unknown> | null;
   toolResult: unknown;
   error?: string;
+  model?: string;
 }
 
 // ─── Minimal Prompts (each < 100 tokens) ─────────────────────────────────────
@@ -72,17 +73,61 @@ Be concise. Use markdown formatting where helpful.`;
 const DIRECT_SYSTEM = `You are a helpful AI assistant. Answer the user's question directly and concisely.
 You have access to tools (weather, search, calculator) — suggest using them if relevant.`;
 
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function safeJsonParse(input: string): Record<string, unknown> | null {
+  // Try direct parse
+  try {
+    const parsed = JSON.parse(input);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // continue
+  }
+
+  // Try extracting JSON from markdown code blocks
+  const codeBlockMatch = input.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (codeBlockMatch) {
+    try {
+      const parsed = JSON.parse(codeBlockMatch[1].trim());
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // continue
+    }
+  }
+
+  // Try finding first { ... } block
+  const braceMatch = input.match(/\{[\s\S]*\}/);
+  if (braceMatch) {
+    try {
+      const parsed = JSON.parse(braceMatch[0]);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // continue
+    }
+  }
+
+  return null;
+}
+
 // ─── Pipeline Implementation ──────────────────────────────────────────────────
 
 /**
  * Run the full 4-step agent pipeline for a user message.
  * Returns the final response and all pipeline steps for UI rendering.
  */
-export async function runPipeline(userMessage: string): Promise<PipelineResult> {
+export async function runPipeline(userMessage: string, modelName?: string): Promise<PipelineResult> {
   const steps: PipelineStep[] = [];
   const startTime = Date.now();
+  const llmConfig = modelName ? configWithModel(modelName) : undefined;
 
   // Check Ollama availability at pipeline start
+  resetSimulationFlag();
   const ollamaAvailable = await checkOllamaAvailable();
   if (!ollamaAvailable) {
     setSimulationMode(true);
@@ -90,7 +135,7 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
       stage: "routing",
       label: "Simulation Mode",
       icon: "🤖",
-      detail: "Ollama not reachable — using simulated responses. Connect Ollama with Qwen-3B for live inference.",
+      detail: `Ollama not reachable — simulating with ${modelName || "qwen2.5:3b"}.`,
       timestamp: Date.now(),
     });
   }
@@ -102,12 +147,12 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
       stage: "routing",
       label: "Routing",
       icon: "🤔",
-      detail: "Classifying intent with minimal context...",
+      detail: `Classifying intent [${modelName || "qwen2.5:3b"}]...`,
       timestamp: Date.now(),
     });
 
     const routingPrompt = ROUTING_SYSTEM.replace("{{TOOLS}}", getRoutingManifest());
-    const routingResponse = await callLLM(userMessage, routingPrompt);
+    const routingResponse = await callLLM(userMessage, routingPrompt, llmConfig);
     const routeTime = Date.now() - routeStart;
 
     steps[steps.length - 1].durationMs = routeTime;
@@ -134,7 +179,7 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
         timestamp: Date.now(),
       });
 
-      const directResponse = await callLLM(userMessage, DIRECT_SYSTEM);
+      const directResponse = await callLLM(userMessage, DIRECT_SYSTEM, llmConfig);
 
       steps[steps.length - 1].durationMs = Date.now() - startTime;
       steps[steps.length - 1].label = "Done";
@@ -143,11 +188,12 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
         response: directResponse,
         steps: [
           ...steps,
-          { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime },
+          { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime, detail: modelName },
         ],
         toolUsed: null,
         toolArgs: null,
         toolResult: null,
+        model: modelName,
       };
     }
 
@@ -161,16 +207,17 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
         timestamp: Date.now(),
       });
 
-      const directResponse = await callLLM(userMessage, DIRECT_SYSTEM);
+      const directResponse = await callLLM(userMessage, DIRECT_SYSTEM, llmConfig);
       return {
         response: directResponse,
         steps: [
           ...steps,
-          { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime },
+          { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime, detail: modelName },
         ],
         toolUsed: null,
         toolArgs: null,
         toolResult: null,
+        model: modelName,
       };
     }
 
@@ -195,6 +242,7 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
         toolArgs: null,
         toolResult: null,
         error: `Unknown tool: ${selectedTool}`,
+        model: modelName,
       };
     }
 
@@ -212,7 +260,7 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
 
     const schemaJson = getToolSchemaAsJson(selectedTool);
     const extractionPrompt = EXTRACTION_SYSTEM.replace("{{SCHEMA}}", schemaJson);
-    let extractionResponse = await callLLM(userMessage, extractionPrompt);
+    let extractionResponse = await callLLM(userMessage, extractionPrompt, llmConfig);
     let extractedArgs: Record<string, unknown> | null = null;
     let extractionAttempts = 1;
 
@@ -226,7 +274,7 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
       const correctionPrompt = EXTRACTION_CORRECTION
         .replace("{{SCHEMA}}", schemaJson)
         .replace("{{PREVIOUS}}", extractionResponse);
-      extractionResponse = await callLLM(userMessage, correctionPrompt);
+      extractionResponse = await callLLM(userMessage, correctionPrompt, llmConfig);
       extractedArgs = safeJsonParse(extractionResponse);
       extractionAttempts = 2;
     }
@@ -249,6 +297,7 @@ export async function runPipeline(userMessage: string): Promise<PipelineResult> 
         toolArgs: null,
         toolResult: null,
         error: "JSON extraction failed after retry",
+        model: modelName,
       };
     }
 
@@ -291,7 +340,7 @@ Result: ${JSON.stringify(toolResult.data)}
 
 Write a clear, helpful response.`;
 
-    const finalResponse = await callLLM(synthesisPrompt, SYNTHESIS_SYSTEM);
+    const finalResponse = await callLLM(synthesisPrompt, SYNTHESIS_SYSTEM, llmConfig);
     const synthTime = Date.now() - synthStart;
 
     steps[steps.length - 1].durationMs = synthTime;
@@ -301,11 +350,12 @@ Write a clear, helpful response.`;
       response: finalResponse,
       steps: [
         ...steps,
-        { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime },
+        { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime, detail: modelName },
       ],
       toolUsed: selectedTool,
       toolArgs: extractedArgs,
       toolResult: toolResult.data,
+      model: modelName,
     };
   } catch (err) {
     return {
@@ -318,6 +368,7 @@ Write a clear, helpful response.`;
       toolArgs: null,
       toolResult: null,
       error: err instanceof Error ? err.message : "Unknown error",
+      model: modelName,
     };
   }
 }
@@ -325,27 +376,29 @@ Write a clear, helpful response.`;
 /**
  * Run pipeline with streaming synthesis (yields tokens for SSE)
  */
-export async function* runPipelineStreaming(userMessage: string): AsyncGenerator<
+export async function* runPipelineStreaming(userMessage: string, modelName?: string): AsyncGenerator<
   | { type: "step"; step: PipelineStep }
   | { type: "token"; content: string }
   | { type: "done"; result: PipelineResult }
 > {
   const steps: PipelineStep[] = [];
   const startTime = Date.now();
+  const llmConfig = modelName ? configWithModel(modelName) : undefined;
 
+  resetSimulationFlag();
   const ollamaAvailable = await checkOllamaAvailable();
   if (!ollamaAvailable) {
     setSimulationMode(true);
-    yield { type: "step", step: { stage: "routing", label: "Simulation Mode", icon: "🤖", detail: "Ollama not reachable — using simulated responses", timestamp: Date.now() } };
+    yield { type: "step", step: { stage: "routing", label: "Simulation Mode", icon: "🤖", detail: `Simulating with ${modelName || "qwen2.5:3b"}`, timestamp: Date.now() } };
   }
 
   try {
     // STEP 1: ROUTING
-    const routeStep: PipelineStep = { stage: "routing", label: "Routing", icon: "🤔", detail: "Classifying intent...", timestamp: Date.now() };
+    const routeStep: PipelineStep = { stage: "routing", label: "Routing", icon: "🤔", detail: `Classifying intent [${modelName || "qwen2.5:3b"}]...`, timestamp: Date.now() };
     yield { type: "step", step: routeStep };
 
     const routingPrompt = ROUTING_SYSTEM.replace("{{TOOLS}}", getRoutingManifest());
-    const routingResponse = await callLLM(userMessage, routingPrompt);
+    const routingResponse = await callLLM(userMessage, routingPrompt, llmConfig);
     routeStep.durationMs = Date.now() - routeStep.timestamp;
     routeStep.detail = routingResponse.includes("DIRECT_ANSWER") && !routingResponse.match(/TOOL:\s*(\w+)/)
       ? "Direct answer — no tool needed"
@@ -365,12 +418,12 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
       yield { type: "step", step: synthStep };
 
       let responseText = "";
-      for await (const token of streamLLM(userMessage, DIRECT_SYSTEM)) {
+      for await (const token of streamLLM(userMessage, DIRECT_SYSTEM, llmConfig)) {
         responseText += token;
         yield { type: "token", content: token };
       }
 
-      const doneStep: PipelineStep = { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime };
+      const doneStep: PipelineStep = { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime, detail: modelName };
       yield { type: "step", step: doneStep };
 
       yield {
@@ -381,6 +434,7 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
           toolUsed: null,
           toolArgs: null,
           toolResult: null,
+          model: modelName,
         },
       };
       return;
@@ -399,6 +453,7 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
           toolArgs: null,
           toolResult: null,
           error: `Unknown tool: ${selectedTool}`,
+          model: modelName,
         },
       };
       return;
@@ -410,14 +465,14 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
 
     const schemaJson = getToolSchemaAsJson(selectedTool);
     const extractionPrompt = EXTRACTION_SYSTEM.replace("{{SCHEMA}}", schemaJson);
-    let extractionResponse = await callLLM(userMessage, extractionPrompt);
+    let extractionResponse = await callLLM(userMessage, extractionPrompt, llmConfig);
     let extractedArgs = safeJsonParse(extractionResponse);
 
     if (!extractedArgs) {
       extractStep.detail = "Retrying with correction...";
       yield { type: "step", step: extractStep };
       const correctionPrompt = EXTRACTION_CORRECTION.replace("{{SCHEMA}}", schemaJson).replace("{{PREVIOUS}}", extractionResponse);
-      extractionResponse = await callLLM(userMessage, correctionPrompt);
+      extractionResponse = await callLLM(userMessage, correctionPrompt, llmConfig);
       extractedArgs = safeJsonParse(extractionResponse);
     }
 
@@ -441,6 +496,7 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
           toolArgs: null,
           toolResult: null,
           error: "JSON extraction failed",
+          model: modelName,
         },
       };
       return;
@@ -463,7 +519,7 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
     const synthesisPrompt = `User asked: ${userMessage}\nTool: ${selectedTool}\nArguments: ${JSON.stringify(extractedArgs)}\nResult: ${JSON.stringify(toolResult.data)}\n\nWrite a clear, helpful response.`;
 
     let responseText = "";
-    for await (const token of streamLLM(synthesisPrompt, SYNTHESIS_SYSTEM)) {
+    for await (const token of streamLLM(synthesisPrompt, SYNTHESIS_SYSTEM, llmConfig)) {
       responseText += token;
       yield { type: "token", content: token };
     }
@@ -472,7 +528,7 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
     synthStep.label = "Done";
     yield { type: "step", step: synthStep };
 
-    const doneStep: PipelineStep = { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime };
+    const doneStep: PipelineStep = { stage: "done", label: "Done", icon: "✅", timestamp: Date.now(), durationMs: Date.now() - startTime, detail: modelName };
     yield { type: "step", step: doneStep };
 
     yield {
@@ -483,6 +539,7 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
         toolUsed: selectedTool,
         toolArgs: extractedArgs,
         toolResult: toolResult.data,
+        model: modelName,
       },
     };
   } catch (err) {
@@ -497,49 +554,8 @@ export async function* runPipelineStreaming(userMessage: string): AsyncGenerator
         toolArgs: null,
         toolResult: null,
         error: err instanceof Error ? err.message : "Unknown",
+        model: modelName,
       },
     };
   }
-}
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function safeJsonParse(input: string): Record<string, unknown> | null {
-  // Try direct parse
-  try {
-    const parsed = JSON.parse(input);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // continue
-  }
-
-  // Try extracting JSON from markdown code blocks
-  const codeBlockMatch = input.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (codeBlockMatch) {
-    try {
-      const parsed = JSON.parse(codeBlockMatch[1].trim());
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // continue
-    }
-  }
-
-  // Try finding first { ... } block
-  const braceMatch = input.match(/\{[\s\S]*\}/);
-  if (braceMatch) {
-    try {
-      const parsed = JSON.parse(braceMatch[0]);
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // continue
-    }
-  }
-
-  return null;
 }

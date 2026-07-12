@@ -22,6 +22,56 @@ export const DEFAULT_CONFIG: LLMConfig = {
 
 let useSimulation = false;
 
+// ─── Model Registry ──────────────────────────────────────────────────────────
+
+/** Preset models available when Ollama is offline (for simulation + UI picker) */
+const SIMULATION_MODELS = [
+  { id: "qwen2.5:3b", name: "Qwen 2.5 3B", size: "3B", tag: "recommended" },
+  { id: "qwen2.5:7b", name: "Qwen 2.5 7B", size: "7B", tag: null },
+  { id: "deepseek-r1:1.5b", name: "DeepSeek R1 1.5B", size: "1.5B", tag: null },
+  { id: "llama3.2:3b", name: "Llama 3.2 3B", size: "3B", tag: null },
+  { id: "gemma2:2b", name: "Gemma 2 2B", size: "2B", tag: null },
+  { id: "phi4:14b", name: "Phi-4 14B", size: "14B", tag: null },
+];
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  size?: string;
+  tag?: string | null;
+}
+
+/** Fetch the list of models from Ollama (live) or return presets (simulation) */
+export async function listModels(config: LLMConfig = DEFAULT_CONFIG): Promise<ModelInfo[]> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const res = await fetch(`${config.baseUrl}/api/tags`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return SIMULATION_MODELS;
+    const data = await res.json();
+    if (!Array.isArray(data.models)) return SIMULATION_MODELS;
+    return data.models.map((m: { name: string; size?: number }) => ({
+      id: m.name,
+      name: m.name,
+      size: m.size ? `${(m.size / 1e9).toFixed(1)}B` : undefined,
+      tag: null,
+    }));
+  } catch {
+    return SIMULATION_MODELS;
+  }
+}
+
+/** Build an LLMConfig that overrides just the model */
+export function configWithModel(model: string): LLMConfig {
+  return {
+    ...DEFAULT_CONFIG,
+    model,
+  };
+}
+
 /**
  * Check if Ollama is reachable
  */
@@ -37,6 +87,11 @@ export async function checkOllamaAvailable(config: LLMConfig = DEFAULT_CONFIG): 
   } catch {
     return false;
   }
+}
+
+/** Reset simulation flag so the next call retries Ollama */
+export function resetSimulationFlag() {
+  useSimulation = false;
 }
 
 /**

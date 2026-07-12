@@ -1,7 +1,7 @@
 /**
  * Chat API Route — SSE Streaming Endpoint
  *
- * Accepts POST requests with { message: string } and streams back
+ * Accepts POST requests with { message: string, model?: string } and streams back
  * pipeline steps and synthesis tokens via Server-Sent Events.
  *
  * Event types:
@@ -12,7 +12,7 @@
  */
 
 import { runPipelineStreaming } from "@/lib/agent-pipeline";
-import { checkOllamaAvailable, getSimulationMode } from "@/lib/llm-client";
+import { checkOllamaAvailable, getSimulationMode, listModels } from "@/lib/llm-client";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -21,6 +21,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const message = body.message;
+    const model = body.model; // Optional runtime model override
 
     if (!message || typeof message !== "string") {
       return new Response(JSON.stringify({ error: "Message is required" }), {
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
         let fullResponse = "";
 
         try {
-          for await (const event of runPipelineStreaming(message)) {
+          for await (const event of runPipelineStreaming(message, model)) {
             if (event.type === "step") {
               const data = `event: step\ndata: ${JSON.stringify(event.step)}\n\n`;
               controller.enqueue(encoder.encode(data));
@@ -51,6 +52,7 @@ export async function POST(request: Request) {
                 toolResult: event.result.toolResult,
                 steps: event.result.steps,
                 error: event.result.error,
+                model: event.result.model,
               })}\n\n`;
               controller.enqueue(encoder.encode(data));
             }
@@ -84,17 +86,21 @@ export async function POST(request: Request) {
 }
 
 /**
- * GET /api/chat — Returns status info (Ollama availability, simulation mode)
+ * GET /api/chat — Returns status info including available models
  */
 export async function GET() {
-  const ollamaAvailable = await checkOllamaAvailable();
+  const [ollamaAvailable, models] = await Promise.all([
+    checkOllamaAvailable(),
+    listModels(),
+  ]);
   const simMode = getSimulationMode();
 
   return Response.json({
     status: "ok",
     ollamaAvailable,
     simulationMode: simMode,
-    model: process.env.OLLAMA_MODEL || "qwen2.5:3b",
+    currentModel: process.env.OLLAMA_MODEL || "qwen2.5:3b",
+    models,
     tools: ["get_weather", "search_knowledge_base", "calculate_math"],
     architecture: "Tool-RAG 4-Step Pipeline",
   });
