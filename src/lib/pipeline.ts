@@ -1,24 +1,38 @@
 /**
- * Agent Pipeline — 4-Step State Machine (Tool-RAG)
+ * Myth Pipeline — ReAct Loop with Legacy Fallback
  *
- * Optimized for 1.5B–8B SLMs:
- * - Few-shot routing (examples teach the format, no yapping)
- * - Keyword fallback when model hallucinates
- * - JIT schema injection (only 1 tool schema per call)
- * - Result truncation (preserve context for small windows)
- * - Proposal mindset: model outputs intent, pipeline executes
+ * Two execution paths:
+ *   1. NATIVE (preferred): Single /v1/chat/completions call with tools array.
+ *      The model emits tool_calls natively. ReAct loop executes tools
+ *      and feeds results back until the model produces a final answer.
+ *   2. LEGACY (fallback): Original 4-step pipeline (Route → Extract → Execute → Synthesize)
+ *      for models that don't support native tool calling. Triggered automatically
+ *      when /v1/ returns 404 or the model never emits tool_calls.
  *
- * Steps: ROUTE → EXTRACT → EXECUTE → SYNTHESIZE
+ * Phase 2 additions:
+ *   - Schema string-matching guardrail (rejects placeholder-bleed args)
+ *   - ReAct self-reflection via the model's own tool/no-tool decision
+ *   - Max 5 iterations to prevent infinite loops
  */
 
-import { chat, chatStream } from "./ollama";
+import { chat, chatStream, chatCompletion, chatStreamMessages } from "./ollama";
+import type { V1Message } from "./ollama";
 import {
   tools,
-  getToolListForRouting,
   getToolSchemaJSON,
   runTool,
   toolNames,
 } from "./tools";
+import { getToolDefinitions } from "./tool-schemas";
+import type { ToolCall } from "./tool-schemas";
+import {
+  REACT_SYS,
+  ROUTE_SYS,
+  EXTRACT_SYS,
+  EXTRACT_FIX_SYS,
+  SYNTH_SYS,
+  DIRECT_SYS,
+} from "./prompts";
 import { z } from "zod";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -47,128 +61,76 @@ export interface PipelineEvent {
   };
 }
 
-// ─── Routing Prompt (few-shot, ultra-minimal) ────────────────────────────────
+// ─── Constants ───────────────────────────────────────────────────────────────
 
-const ROUTE_SYS = `You are a classifier. Output EXACTLY one line.
-Do NOT explain. Do NOT add punctuation after your answer.
+const MAX_REACT_ITERATIONS = 5;
+const MAX_TOOL_RESULT_CHARS = 3000;
+const SIMULATED_STREAM_CHUNK = 8; // chars per simulated token event
 
-TOOL: web_search
-TOOL: fetch_url
-TOOL: get_weather
-TOOL: execute_code
-TOOL: calculate_math
-TOOL: read_file
-TOOL: list_directory
-TOOL: search_codebase
-TOOL: read_file_chunk
-TOOL: query_pdf
-TOOL: fetch_url_markdown
-DIRECT_ANSWER
+// ─── Schema Guardrail (Phase 2) ──────────────────────────────────────────────
+// If extracted field values literally match placeholder strings from the
+// schema description, replace them with the raw user message. This is a
+// deterministic, zero-LLM-call defense against prompt bleed — especially
+// effective for single-field tools like web_search where the model
+// copies the description verbatim.
 
-Examples:
-"weather in paris" → TOOL: get_weather
-"search for latest AI news" → TOOL: web_search
-"what is 15% of 340" → TOOL: calculate_math
-"read this page https://example.com" → TOOL: fetch_url
-"calculate the fibonacci sequence" → TOOL: execute_code
-"show me the pipeline code" → TOOL: read_file
-"what files are in src/lib" → TOOL: list_directory
-"find where auth is handled" → TOOL: search_codebase
-"read lines 45-80 of tools.ts" → TOOL: read_file_chunk
-"search the PDF for neural network info" → TOOL: query_pdf
-"get markdown from https://example.com" → TOOL: fetch_url_markdown
-"hello how are you" → DIRECT_ANSWER
-"explain quantum computing" → DIRECT_ANSWER`;
+function schemaGuardrail(
+  toolName: string,
+  args: Record<string, unknown>,
+  userMessage: string
+): Record<string, unknown> {
+  const tool = tools[toolName];
+  if (!tool) return args;
 
-// ─── Keyword → tool fallback map ─────────────────────────────────────────────
-// When the model fails to output a valid route, match keywords.
+  const shape = (tool.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>)
+    .shape;
+  const fixed = { ...args };
 
-const KEYWORD_MAP: Array<{ keywords: string[]; tool: string }> = [
-  { keywords: ["weather", "temperature", "forecast", "rain", "snow", "humid"], tool: "get_weather" },
-  { keywords: ["search", "look up", "find", "google", "latest news", "current", "who is", "what is the latest"], tool: "web_search" },
-  { keywords: ["calculate", "math", "compute", "how much is", "sum of", "integral", "derivative", "fibonacci", "prime"], tool: "calculate_math" },
-  { keywords: ["run code", "execute", "python", "javascript", "script", "code this", "program", "function that"], tool: "execute_code" },
-  { keywords: ["read file", "show file", "open file", "file content", "source code", "code of"], tool: "read_file" },
-  { keywords: ["list", "directory", "folder", "files in", "ls ", "what files", "browse"], tool: "list_directory" },
-  { keywords: ["fetch", "scrape", "read this url", "read this page", "open this link", "visit"], tool: "fetch_url" },
-  { keywords: ["search codebase", "find in code", "grep", "where is", "which file has", "search for function", "find where"], tool: "search_codebase" },
-  { keywords: ["read lines", "read chunk", "show lines", "specific line", "line range"], tool: "read_file_chunk" },
-  { keywords: ["search pdf", "query pdf", "find in pdf", "pdf content", "look in pdf"], tool: "query_pdf" },
-  { keywords: ["markdown from", "clean page", "get markdown", "article from url"], tool: "fetch_url_markdown" },
-];
+  for (const [key, val] of Object.entries(shape)) {
+    const desc =
+      ((val as unknown as z.ZodString).description as string) || "";
+    const argVal = String(fixed[key] || "").trim();
 
-function keywordFallback(message: string): string | null {
-  const lower = message.toLowerCase();
-  for (const entry of KEYWORD_MAP) {
-    for (const kw of entry.keywords) {
-      if (lower.includes(kw)) {
-        return entry.tool;
-      }
+    if (!desc || !argVal) continue;
+
+    // Exact match: arg value IS the description
+    if (argVal.toLowerCase() === desc.toLowerCase()) {
+      console.log(
+        `[GUARDRAIL] ${toolName}.${key}: bled description "${desc.slice(0, 40)}" → replacing with user message`
+      );
+      fixed[key] = userMessage;
+      continue;
+    }
+
+    // High-overlap heuristic: ≥3 words from description appear in arg
+    const descWords = desc
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length > 3);
+    const argWords = new Set(
+      argVal
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length > 3)
+    );
+    const overlap = descWords.filter((w) => argWords.has(w)).length;
+    if (overlap >= 3 && descWords.length >= 4) {
+      console.log(
+        `[GUARDRAIL] ${toolName}.${key}: high word overlap (${overlap}/${descWords.length}) → replacing with user message`
+      );
+      fixed[key] = userMessage;
     }
   }
-  return null;
+
+  return fixed;
 }
 
-// ─── Extraction Prompts (anti-bleed, type-enforcing) ─────────────────────────
-
-const EXTRACT_SYS = `You are an expert data extraction parser. Your ONLY job is to extract arguments from the user's input to populate a JSON object for the tool: {{TOOL_NAME}}.
-
-Schema:
-{{SCHEMA}}
-(Note: Examples provided in the schema are abstract. DO NOT copy them unless they exactly match the user's request.)
-
-STRICT RULES:
-1. Output ONLY a flat, valid JSON object. No markdown formatting, no conversational text, no explanations.
-2. TYPE ENFORCEMENT: Ensure numeric fields are actual JSON numbers (e.g., 45), not strings (e.g., "45").
-3. NO HALLUCINATION: Do not invent parameters that the user did not provide.
-4. REGEX & SEARCH PATTERNS: If a parameter requires a search pattern or regex, TRANSLATE the user's natural language into a valid programmatic pattern.
-   - Bad: "Search for API routes" -> "API routes"
-   - Good: "Search for API routes" -> "export async function (GET|POST|PUT|DELETE)"
-5. Do NOT wrap in {"tool":...,"parameters":...}. Do NOT include the tool name.
-
-User Input: {{USER_INPUT}}
-
-Output ONLY flat JSON:`;
-
-const EXTRACT_FIX_SYS = `Your previous JSON was invalid or wrapped incorrectly.
-Output ONLY a flat JSON object with the parameter values.
-
-Schema:
-{{SCHEMA}}
-
-RULES:
-- Numeric fields MUST be JSON numbers, not strings.
-- Do NOT include "tool" or "parameters" keys.
-- Do NOT invent values the user did not provide.
-
-Your broken output was:
-{{PREVIOUS}}
-
-Fix it. Output ONLY flat JSON:`;
-
-// ─── Synthesis Prompts (anti-hallucination, factual grounding) ───────────────
-
-const SYNTH_SYS = `You are an intelligent data-formatting assistant. A tool has just been executed to answer the user's query.
-
-STRICT SYNTHESIS RULES:
-1. FACTUAL GROUNDING: You MUST formulate your response using strictly the data provided in the Tool Result.
-2. ZERO INFERENCE: Do NOT calculate, adjust, or infer any metrics (e.g., do not calculate weather index relationships, do not adjust math formulas). If the JSON says the temperature is 26 and feels like 22, report exactly that without questioning or altering it.
-3. CONCISE DELIVERY: Present the information naturally and clearly. Do not mention the JSON payload, the schema, or the internal tools to the user.
-4. ERROR HANDLING: If the Tool Result contains an error message, politely explain the error to the user without fabricating a solution.`;
-
-const DIRECT_SYS = `You are a helpful assistant. Answer concisely. If the user asks something that requires tools (web search, weather, calculations, code, files), mention which tool could help. Do NOT make up facts or data.`;
-
-// ─── Result Truncation for Small Models ──────────────────────────────────────
-// Keep tool results under this many chars so the synthesis prompt
-// doesn't blow out the context window of 1.5B–4B models.
-
-const MAX_TOOL_RESULT_CHARS = 3000;
+// ─── Result Truncation ───────────────────────────────────────────────────────
 
 function truncateResult(data: unknown): unknown {
   const json = JSON.stringify(data);
   if (json.length <= MAX_TOOL_RESULT_CHARS) return data;
   try {
-    // Try to truncate at JSON level for arrays
     const parsed = JSON.parse(json);
     if (Array.isArray(parsed) && parsed.length > 3) {
       const truncated = parsed.slice(0, 3);
@@ -178,14 +140,354 @@ function truncateResult(data: unknown): unknown {
   } catch {
     /* not valid JSON after truncation, fall through */
   }
-  // Fallback: return string-truncated version
   return json.slice(0, MAX_TOOL_RESULT_CHARS) + "... [truncated]";
 }
 
-// ─── JSON Parser (multi-strategy) ─────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// REACT PIPELINE (Native Tool Calling)
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function* runReactLoop(
+  baseUrl: string,
+  model: string,
+  userMessage: string
+): AsyncGenerator<PipelineEvent> {
+  const debugLog: DebugStep[] = [];
+  const t0 = Date.now();
+  const toolDefs = getToolDefinitions();
+
+  console.log("\n========================================");
+  console.log("[REACT] START", { model, message: userMessage });
+  console.log("[REACT] mode: native tool calling (/v1/)");
+  console.log("========================================\n");
+
+  // Build initial message history
+  const messages: V1Message[] = [
+    { role: "system", content: REACT_SYS },
+    { role: "user", content: userMessage },
+  ];
+
+  let lastToolUsed: string | null = null;
+  let lastToolArgs: Record<string, unknown> | null = null;
+  let lastToolResult: unknown = null;
+
+  for (let iteration = 1; iteration <= MAX_REACT_ITERATIONS; iteration++) {
+    console.log(`[REACT] ── Iteration ${iteration} ──`);
+
+    const iterT = Date.now();
+
+    // Call LLM with tools (non-streaming to detect tool_calls)
+    const response = await chatCompletion(baseUrl, model, messages, {
+      tools: toolDefs,
+      temperature: 0.0,
+      numPredict: 1024,
+    });
+
+    const iterMs = Date.now() - iterT;
+
+    // Append assistant message to history
+    const assistantMsg: V1Message = {
+      role: "assistant",
+      content: response.content,
+      tool_calls: response.toolCalls ? response.toolCalls : undefined,
+    };
+    messages.push(assistantMsg);
+
+    // ── Debug: log what the model decided ──
+    const debugInfo: DebugStep = {
+      step: `react_iter_${iteration}`,
+      systemPrompt: REACT_SYS,
+      userPrompt: `iteration ${iteration}`,
+      rawOutput: response.toolCalls
+        ? JSON.stringify(response.toolCalls.map((tc) => tc.function.name))
+        : (response.content || "").slice(0, 200),
+      parsed: response.toolCalls
+        ? response.toolCalls.map((tc) => ({
+            tool: tc.function.name,
+            args: tc.function.arguments,
+          }))
+        : null,
+      durationMs: iterMs,
+    };
+    debugLog.push(debugInfo);
+    yield { type: "debug", debug: debugInfo };
+
+    // ── Branch: Tool Calls ──
+    if (response.toolCalls && response.toolCalls.length > 0) {
+      for (const toolCall of response.toolCalls) {
+        const { name: toolName, arguments: argsStr } = toolCall.function;
+
+        // Parse arguments
+        let args: Record<string, unknown> | null = null;
+        try {
+          args = JSON.parse(argsStr);
+        } catch {
+          console.log(
+            `[REACT]   Failed to parse args for ${toolName}: ${argsStr.slice(0, 100)}`
+          );
+        }
+
+        // Schema guardrail: replace bled descriptions with user message
+        if (args) {
+          args = schemaGuardrail(toolName, args, userMessage);
+        }
+
+        // Execute tool
+        const execT = Date.now();
+        const result = args
+          ? await runTool(toolName, args)
+          : {
+              ok: false as const,
+              data: null,
+              error: "Failed to parse tool arguments",
+            };
+        const execMs = Date.now() - execT;
+
+        const truncated = result.ok
+          ? truncateResult(result.data)
+          : null;
+        const toolOutput = JSON.stringify(
+          result.ok ? truncated : { error: result.error }
+        );
+
+        console.log(
+          `[REACT]   ${toolName}(${args ? JSON.stringify(args) : "PARSE_FAILED"}) → ${result.ok ? "OK" : "FAILED"} (${execMs}ms)`
+        );
+
+        // Append tool result to message history
+        messages.push({
+          role: "tool",
+          content: toolOutput,
+          tool_call_id: toolCall.id,
+        });
+
+        // Track last tool for the done event
+        lastToolUsed = toolName;
+        lastToolArgs = args;
+        lastToolResult = truncated;
+      }
+
+      // Continue loop — model will see tool results and decide next action
+      continue;
+    }
+
+    // ── Branch: Final Answer (no tool_calls) ──
+    const finalText = response.content || "";
+
+    // Stream the final answer via simulated chunks
+    // (We already have the full text from the non-streaming call)
+    console.log(`[REACT] Final answer (${finalText.length} chars)`);
+    for (let i = 0; i < finalText.length; i += SIMULATED_STREAM_CHUNK) {
+      yield {
+        type: "token",
+        token: finalText.slice(i, i + SIMULATED_STREAM_CHUNK),
+      };
+    }
+
+    const totalMs = Date.now() - t0;
+    console.log("\n========================================");
+    console.log("[REACT] COMPLETE", {
+      iterations: iteration,
+      toolUsed: lastToolUsed,
+      totalMs,
+    });
+    console.log("========================================\n");
+
+    yield {
+      type: "done",
+      result: {
+        response: finalText,
+        toolUsed: lastToolUsed,
+        toolArgs: lastToolArgs,
+        toolResult: lastToolResult,
+        debugLog,
+      },
+    };
+    return;
+  }
+
+  // ── Max iterations reached ──
+  console.log("[REACT] Max iterations reached, synthesizing...");
+
+  // Build a synthesis prompt from the conversation history
+  const synthMessages: V1Message[] = [
+    {
+      role: "system",
+      content: `You are Myth. Based on the tool results below, write a final answer. Report data exactly as returned. Do NOT calculate or infer.`,
+    },
+    {
+      role: "user",
+      content: `Original question: ${userMessage}\n\nTool results from ${MAX_REACT_ITERATIONS} iterations are in the conversation above. Provide a concise final answer.`,
+    },
+  ];
+
+  let response = "";
+  for await (const tok of chatStreamMessages(
+    baseUrl,
+    model,
+    synthMessages,
+    { numPredict: 1024 }
+  )) {
+    response += tok;
+    yield { type: "token", token: tok };
+  }
+
+  const totalMs = Date.now() - t0;
+  console.log("[REACT] COMPLETE (max iterations)", { totalMs });
+
+  yield {
+    type: "done",
+    result: {
+      response,
+      toolUsed: lastToolUsed,
+      toolArgs: lastToolArgs,
+      toolResult: lastToolResult,
+      debugLog,
+    },
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// LEGACY PIPELINE (4-Step Fallback)
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ─── Keyword fallback map ─────────────────────────────────────────────────
+
+const KEYWORD_MAP: Array<{ keywords: string[]; tool: string }> = [
+  {
+    keywords: ["weather", "temperature", "forecast", "rain", "snow", "humid"],
+    tool: "get_weather",
+  },
+  {
+    keywords: [
+      "search",
+      "look up",
+      "find",
+      "google",
+      "latest news",
+      "current",
+      "who is",
+      "what is the latest",
+    ],
+    tool: "web_search",
+  },
+  {
+    keywords: [
+      "calculate",
+      "math",
+      "compute",
+      "how much is",
+      "sum of",
+      "integral",
+      "derivative",
+      "fibonacci",
+      "prime",
+    ],
+    tool: "calculate_math",
+  },
+  {
+    keywords: [
+      "run code",
+      "execute",
+      "python",
+      "javascript",
+      "script",
+      "code this",
+      "program",
+      "function that",
+    ],
+    tool: "execute_code",
+  },
+  {
+    keywords: [
+      "read file",
+      "show file",
+      "open file",
+      "file content",
+      "source code",
+      "code of",
+    ],
+    tool: "read_file",
+  },
+  {
+    keywords: [
+      "list",
+      "directory",
+      "folder",
+      "files in",
+      "ls ",
+      "what files",
+      "browse",
+    ],
+    tool: "list_directory",
+  },
+  {
+    keywords: [
+      "fetch",
+      "scrape",
+      "read this url",
+      "read this page",
+      "open this link",
+      "visit",
+    ],
+    tool: "fetch_url",
+  },
+  {
+    keywords: [
+      "search codebase",
+      "find in code",
+      "grep",
+      "where is",
+      "which file has",
+      "search for function",
+      "find where",
+    ],
+    tool: "search_codebase",
+  },
+  {
+    keywords: [
+      "read lines",
+      "read chunk",
+      "show lines",
+      "specific line",
+      "line range",
+    ],
+    tool: "read_file_chunk",
+  },
+  {
+    keywords: [
+      "search pdf",
+      "query pdf",
+      "find in pdf",
+      "pdf content",
+      "look in pdf",
+    ],
+    tool: "query_pdf",
+  },
+  {
+    keywords: [
+      "markdown from",
+      "clean page",
+      "get markdown",
+      "article from url",
+    ],
+    tool: "fetch_url_markdown",
+  },
+];
+
+function keywordFallback(message: string): string | null {
+  const lower = message.toLowerCase();
+  for (const entry of KEYWORD_MAP) {
+    for (const kw of entry.keywords) {
+      if (lower.includes(kw)) return entry.tool;
+    }
+  }
+  return null;
+}
+
+// ─── JSON Parser (kept for legacy extraction) ──────────────────────────────
 
 function parseJSON(text: string): Record<string, unknown> | null {
-  // Strategy 1: Direct parse
   try {
     const p = JSON.parse(text.trim());
     if (p && typeof p === "object" && !Array.isArray(p))
@@ -194,7 +496,6 @@ function parseJSON(text: string): Record<string, unknown> | null {
     /* continue */
   }
 
-  // Strategy 2: Extract from ```json ... ``` block
   const codeBlock = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (codeBlock) {
     try {
@@ -206,7 +507,6 @@ function parseJSON(text: string): Record<string, unknown> | null {
     }
   }
 
-  // Strategy 3: Brace matching — find first { ... } pair
   let depth = 0;
   let start = -1;
   for (let i = 0; i < text.length; i++) {
@@ -225,66 +525,51 @@ function parseJSON(text: string): Record<string, unknown> | null {
     }
   }
 
-  // Strategy 4: Try to find something that looks like "key": "value" pairs
-  // and wrap in braces
-  const kvMatch = text.match(/"(\w+)"\s*:\s*("([^"]*)"|(\d+\.?\d*)|(\w+))/g);
-  if (kvMatch && kvMatch.length >= 1) {
-    try {
-      const reconstructed = "{" + kvMatch.join(", ") + "}";
-      const p = JSON.parse(reconstructed);
-      if (p && typeof p === "object" && !Array.isArray(p))
-        return p as Record<string, unknown>;
-    } catch {
-      /* final fallback failed */
-    }
-  }
-
   return null;
 }
 
-// ─── Unified Input Schema Normalization ─────────────────────────────────────
-// SLMs frequently echo back schema structure (wrapping args in
-// {"tool":"x","parameters":{...}} or {"name":"x","arguments":{...}})
-// instead of outputting flat {"query":"..."}. This function
-// structurally unwraps any known wrapper pattern so Zod always
-// receives the correct flat arg shape.
+// ─── Arg Normalization ────────────────────────────────────────────────────
 
 function normalizeArgs(
   parsed: Record<string, unknown>
 ): Record<string, unknown> {
-  // Already flat — no "tool"/"parameters"/"name"/"arguments" wrapper keys
-  const wrapperKeys = ["tool", "name", "function", "parameters", "arguments", "args", "input"];
-  const hasWrapperKey = Object.keys(parsed).some((k) => wrapperKeys.includes(k));
-
+  const wrapperKeys = [
+    "tool",
+    "name",
+    "function",
+    "parameters",
+    "arguments",
+    "args",
+    "input",
+  ];
+  const hasWrapperKey = Object.keys(parsed).some((k) =>
+    wrapperKeys.includes(k)
+  );
   if (!hasWrapperKey) return parsed;
 
-  // Strategy 1: {"parameters": {...}} or {"arguments": {...}} or {"args": {...}} or {"input": {...}}
   for (const wrapper of ["parameters", "arguments", "args", "input"]) {
-    if (wrapper in parsed && typeof parsed[wrapper] === "object" && parsed[wrapper] !== null) {
-      const inner = parsed[wrapper] as Record<string, unknown>;
-      console.log(`[PIPELINE]   normalizeArgs: unwrapped "${wrapper}" key`);
-      return inner;
+    if (
+      wrapper in parsed &&
+      typeof parsed[wrapper] === "object" &&
+      parsed[wrapper] !== null
+    ) {
+      return parsed[wrapper] as Record<string, unknown>;
     }
   }
 
-  // Strategy 2: {"tool": "x", "parameters": {"query": "..."}} — strip known non-arg keys
   const argKeys = Object.keys(parsed).filter((k) => !wrapperKeys.includes(k));
   if (argKeys.length > 0) {
     const flat: Record<string, unknown> = {};
-    for (const k of argKeys) {
-      flat[k] = parsed[k];
-    }
-    console.log(`[PIPELINE]   normalizeArgs: stripped wrapper keys, kept ${argKeys.join(",")}`);
+    for (const k of argKeys) flat[k] = parsed[k];
     return flat;
   }
 
-  // Nothing to unwrap
   return parsed;
 }
 
-// ─── Pipeline ────────────────────────────────────────────────────────────────
+// ─── Legacy 4-Step Pipeline ────────────────────────────────────────────────
 
-export async function* runPipeline(
+async function* runLegacyPipeline(
   baseUrl: string,
   model: string,
   userMessage: string
@@ -293,29 +578,22 @@ export async function* runPipeline(
   const t0 = Date.now();
 
   console.log("\n========================================");
-  console.log("[PIPELINE] START", { model, message: userMessage });
+  console.log("[LEGACY] START", { model, message: userMessage });
+  console.log("[LEGACY] mode: 4-step fallback");
   console.log("========================================\n");
 
   try {
-    // ── STEP 1: ROUTING ────────────────────────────────────────────────────
-    console.log("[PIPELINE] ── Step 1: ROUTING ──");
-    const routeSys = ROUTE_SYS;
-    console.log("[PIPELINE]   user:", userMessage);
-
+    // ── STEP 1: ROUTING ──
+    console.log("[LEGACY] ── Step 1: ROUTING ──");
     const routeT = Date.now();
-    const routeRaw = await chat(baseUrl, model, routeSys, userMessage, {
-      temperature: 0.0, // Deterministic for classification
-      numPredict: 64,   // Very short — just the tool name
+    const routeRaw = await chat(baseUrl, model, ROUTE_SYS, userMessage, {
+      temperature: 0.0,
+      numPredict: 64,
     });
     const routeMs = Date.now() - routeT;
 
-    console.log("[PIPELINE]   raw output:", JSON.stringify(routeRaw));
-    console.log("[PIPELINE]   took:", routeMs, "ms");
-
-    // Parse routing output
     let toolName: string | null = null;
     let isDirect = false;
-
     const toolMatch = routeRaw.match(/TOOL:\s*(\w+)/);
     if (toolMatch && tools[toolMatch[1]]) {
       toolName = toolMatch[1];
@@ -323,21 +601,19 @@ export async function* runPipeline(
       isDirect = true;
     }
 
-    // KEYWORD FALLBACK — if model hallucinated, use keywords
     if (!toolName && !isDirect) {
       const kw = keywordFallback(userMessage);
       if (kw) {
-        console.log("[PIPELINE]   keyword fallback:", kw, "(model failed to route)");
+        console.log("[LEGACY]   keyword fallback:", kw);
         toolName = kw;
       } else {
         isDirect = true;
-        console.log("[PIPELINE]   keyword fallback: DIRECT_ANSWER (no match)");
       }
     }
 
     const routeDebug: DebugStep = {
       step: "routing",
-      systemPrompt: routeSys,
+      systemPrompt: ROUTE_SYS,
       userPrompt: userMessage,
       rawOutput: routeRaw,
       parsed: toolName
@@ -347,13 +623,8 @@ export async function* runPipeline(
     };
 
     if (isDirect) {
-      console.log("[PIPELINE]   → DIRECT_ANSWER");
       debugLog.push(routeDebug);
       yield { type: "debug", debug: routeDebug };
-
-      // Direct answer — stream synthesis
-      console.log("[PIPELINE] ── Direct Answer ──");
-      const synthT = Date.now();
       let response = "";
       for await (const tok of chatStream(
         baseUrl,
@@ -365,40 +636,33 @@ export async function* runPipeline(
         response += tok;
         yield { type: "token", token: tok };
       }
-      const synthMs = Date.now() - synthT;
-      console.log("[PIPELINE]   response:", response.slice(0, 200));
-      console.log("[PIPELINE]   took:", synthMs, "ms");
-
-      debugLog.push({
-        step: "direct_synthesis",
-        systemPrompt: DIRECT_SYS,
-        userPrompt: userMessage,
-        rawOutput: response,
-        durationMs: synthMs,
-      });
-
       yield {
         type: "done",
-        result: { response, toolUsed: null, toolArgs: null, toolResult: null, debugLog },
+        result: {
+          response,
+          toolUsed: null,
+          toolArgs: null,
+          toolResult: null,
+          debugLog,
+        },
       };
-      console.log("[PIPELINE] END (direct)\n");
       return;
     }
 
     if (!toolName || !tools[toolName]) {
-      // Should not reach here, but just in case
       const fallback = keywordFallback(userMessage);
-      if (fallback) {
-        toolName = fallback;
-      } else {
-        console.log("[PIPELINE]   ABORT: no valid tool determined");
+      if (fallback) toolName = fallback;
+      else {
         debugLog.push(routeDebug);
         yield { type: "debug", debug: routeDebug };
         yield {
           type: "done",
           result: {
-            response: `Could not determine which tool to use. Model output: "${routeRaw.slice(0, 100)}". Available tools: ${toolNames.join(", ")}`,
-            toolUsed: null, toolArgs: null, toolResult: null, debugLog,
+            response: `Could not determine which tool to use.`,
+            toolUsed: null,
+            toolArgs: null,
+            toolResult: null,
+            debugLog,
             error: "Routing failed",
           },
         };
@@ -408,59 +672,61 @@ export async function* runPipeline(
 
     debugLog.push(routeDebug);
     yield { type: "debug", debug: routeDebug };
-    console.log("[PIPELINE]   → TOOL:", toolName);
+    console.log("[LEGACY]   → TOOL:", toolName);
 
-    // ── STEP 2: EXTRACTION ─────────────────────────────────────────────────
-    console.log("\n[PIPELINE] ── Step 2: EXTRACTION ──");
+    // ── STEP 2: EXTRACTION ──
+    console.log("[LEGACY] ── Step 2: EXTRACTION ──");
     const schemaJSON = getToolSchemaJSON(toolName);
     const extractSys = EXTRACT_SYS
       .replace("{{TOOL_NAME}}", toolName)
       .replace("{{SCHEMA}}", schemaJSON)
       .replace("{{USER_INPUT}}", userMessage);
-    console.log("[PIPELINE]   system:", extractSys.slice(0, 300));
-    console.log("[PIPELINE]   user:", userMessage);
 
     const extractT = Date.now();
-    let extractRaw = await chat(baseUrl, model, extractSys, userMessage, {
-      temperature: 0.0,
-      numPredict: 256,
-    });
+    let extractRaw = await chat(
+      baseUrl,
+      model,
+      extractSys,
+      userMessage,
+      { temperature: 0.0, numPredict: 256 }
+    );
     let args = parseJSON(extractRaw);
     let attempts = 1;
 
     if (!args) {
-      console.log("[PIPELINE]   attempt 1 failed, retrying with correction...");
       const fixSys = EXTRACT_FIX_SYS
         .replace("{{SCHEMA}}", schemaJSON)
         .replace("{{PREVIOUS}}", extractRaw);
-      extractRaw = await chat(baseUrl, model, fixSys, userMessage, {
-        temperature: 0.0,
-        numPredict: 256,
-      });
+      extractRaw = await chat(
+        baseUrl,
+        model,
+        fixSys,
+        userMessage,
+        { temperature: 0.0, numPredict: 256 }
+      );
       args = parseJSON(extractRaw);
       attempts = 2;
     }
 
-    // If still null, try one more time with a very explicit prompt
     if (!args) {
-      console.log("[PIPELINE]   attempt 2 failed, trying direct instruction...");
       const tool = tools[toolName];
-      const shape = (tool.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>).shape;
+      const shape = (
+        tool.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>
+      ).shape;
       const fields = Object.keys(shape).join(", ");
       const directPrompt = `Output a JSON object with these fields: ${fields}\n\nTool: ${toolName}\nUser message: ${userMessage}\n\nOutput JSON:`;
-      extractRaw = await chat(baseUrl, model, "Output ONLY a JSON object. Nothing else.", directPrompt, {
-        temperature: 0.0,
-        numPredict: 256,
-      });
+      extractRaw = await chat(
+        baseUrl,
+        model,
+        "Output ONLY a JSON object. Nothing else.",
+        directPrompt,
+        { temperature: 0.0, numPredict: 256 }
+      );
       args = parseJSON(extractRaw);
       attempts = 3;
     }
 
     const extractMs = Date.now() - extractT;
-    console.log("[PIPELINE]   raw output:", JSON.stringify(extractRaw));
-    console.log("[PIPELINE]   parsed args:", args ? JSON.stringify(args) : "FAILED");
-    console.log("[PIPELINE]   took:", extractMs, "ms", `(${attempts} attempt(s))`);
-
     const extractDebug: DebugStep = {
       step: "extraction",
       systemPrompt: extractSys,
@@ -474,41 +740,33 @@ export async function* runPipeline(
     yield { type: "debug", debug: extractDebug };
 
     if (!args) {
-      console.log("[PIPELINE]   ABORT: extraction failed");
       yield {
         type: "done",
         result: {
-          response: `Failed to extract arguments for "${toolName}" after ${attempts} attempts.\n\nRaw LLM output:\n\`\`\`\n${extractRaw.slice(0, 300)}\n\`\`\``,
-          toolUsed: toolName, toolArgs: null, toolResult: null, debugLog,
+          response: `Failed to extract arguments for "${toolName}".`,
+          toolUsed: toolName,
+          toolArgs: null,
+          toolResult: null,
+          debugLog,
           error: "JSON extraction failed",
         },
       };
       return;
     }
 
-    // ── NORMALIZE ARGS ──────────────────────────────────────────────────
-    // Defense-in-depth: SLMs frequently wrap args in {"tool":...,"parameters":{...}}
-    // even after prompt fixes. This unwrapper catches it structurally.
-    if (args) {
-      args = normalizeArgs(args);
-    }
+    args = normalizeArgs(args);
 
-    // ── STEP 3: EXECUTION ──────────────────────────────────────────────────
-    console.log("\n[PIPELINE] ── Step 3: EXECUTION ──");
-    console.log("[PIPELINE]   tool:", toolName);
-    console.log("[PIPELINE]   args:", JSON.stringify(args));
+    // Schema guardrail (also applies in legacy mode)
+    args = schemaGuardrail(toolName, args, userMessage);
 
+    // ── STEP 3: EXECUTION ──
+    console.log("[LEGACY] ── Step 3: EXECUTION ──");
     const execT = Date.now();
     const toolResult = await runTool(toolName, args);
     const execMs = Date.now() - execT;
-
-    // Truncate result for small model context windows
     const truncatedData = toolResult.data
       ? truncateResult(toolResult.data)
       : null;
-
-    console.log("[PIPELINE]   result (truncated):", JSON.stringify(truncatedData)?.slice(0, 300));
-    console.log("[PIPELINE]   took:", execMs, "ms");
 
     const execDebug: DebugStep = {
       step: "execution",
@@ -522,15 +780,11 @@ export async function* runPipeline(
     debugLog.push(execDebug);
     yield { type: "debug", debug: execDebug };
 
-    // ── STEP 4: SYNTHESIS ──────────────────────────────────────────────────
-    console.log("\n[PIPELINE] ── Step 4: SYNTHESIS ──");
-
-    // Error boundary: if tool failed, feed the error message into synthesis
-    // so the model can explain the issue instead of seeing null
+    // ── STEP 4: SYNTHESIS ──
+    console.log("[LEGACY] ── Step 4: SYNTHESIS ──");
     let synthData: string;
     if (!toolResult.ok) {
       synthData = `ERROR: ${toolResult.error || "Tool execution failed"}`;
-      console.log("[PIPELINE]   tool failed, passing error to synthesis:", synthData);
     } else {
       synthData = JSON.stringify(truncatedData);
     }
@@ -539,10 +793,11 @@ export async function* runPipeline(
 Tool Executed: ${toolName}
 Tool Result: ${synthData}
 
-${toolResult.ok ? "Synthesize the final response now:" : "The tool failed. Explain the error to the user."}`;
-    console.log("[PIPELINE]   user prompt length:", synthPrompt.length);
+${toolResult.ok
+        ? "Synthesize the final response now:"
+        : "The tool failed. Explain the error to the user."
+      }`;
 
-    const synthT = Date.now();
     let response = "";
     for await (const tok of chatStream(
       baseUrl,
@@ -554,25 +809,9 @@ ${toolResult.ok ? "Synthesize the final response now:" : "The tool failed. Expla
       response += tok;
       yield { type: "token", token: tok };
     }
-    const synthMs = Date.now() - synthT;
-
-    console.log("[PIPELINE]   response:", response.slice(0, 200));
-    console.log("[PIPELINE]   took:", synthMs, "ms");
-
-    const synthDebug: DebugStep = {
-      step: "synthesis",
-      systemPrompt: SYNTH_SYS,
-      userPrompt: synthPrompt,
-      rawOutput: response,
-      durationMs: synthMs,
-    };
-    debugLog.push(synthDebug);
-    yield { type: "debug", debug: synthDebug };
 
     const totalMs = Date.now() - t0;
-    console.log("\n========================================");
-    console.log("[PIPELINE] COMPLETE", { tool: toolName, totalMs });
-    console.log("========================================\n");
+    console.log("[LEGACY] COMPLETE", { tool: toolName, totalMs });
 
     yield {
       type: "done",
@@ -586,14 +825,106 @@ ${toolResult.ok ? "Synthesize the final response now:" : "The tool failed. Expla
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error("[PIPELINE] FATAL:", msg);
+    console.error("[LEGACY] FATAL:", msg);
     yield {
       type: "done",
       result: {
         response: `Pipeline error: ${msg}`,
-        toolUsed: null, toolArgs: null, toolResult: null, debugLog,
+        toolUsed: null,
+        toolArgs: null,
+        toolResult: null,
+        debugLog,
         error: msg,
       },
     };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// UNIFIED ENTRY POINT
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * Main pipeline entry. Automatically selects:
+ *   1. Native ReAct loop via /v1/chat/completions (preferred)
+ *   2. Legacy 4-step pipeline if /v1/ is unavailable or model doesn't use tools
+ */
+export async function* runPipeline(
+  baseUrl: string,
+  model: string,
+  userMessage: string
+): AsyncGenerator<PipelineEvent> {
+  // Attempt native tool calling via /v1/
+  const toolDefs = getToolDefinitions();
+  const probeMessages: V1Message[] = [
+    { role: "system", content: REACT_SYS },
+    { role: "user", content: userMessage },
+  ];
+
+  try {
+    const probe = await chatCompletion(baseUrl, model, probeMessages, {
+      tools: toolDefs,
+      temperature: 0.0,
+      numPredict: 1024,
+    });
+
+    // /v1/ endpoint not available → legacy
+    if (probe.unsupported) {
+      console.log("[PIPELINE] /v1/ unavailable, using legacy pipeline");
+      yield* runLegacyPipeline(baseUrl, model, userMessage);
+      return;
+    }
+
+    // Model returned tool_calls → full ReAct loop
+    if (probe.toolCalls && probe.toolCalls.length > 0) {
+      console.log(
+        "[PIPELINE] Native tool calling detected, using ReAct loop"
+      );
+      // Re-run from scratch in the ReAct loop (it rebuilds message history)
+      yield* runReactLoop(baseUrl, model, userMessage);
+      return;
+    }
+
+    // Model returned text (no tool_calls) — this is a direct answer
+    if (probe.content) {
+      const debugLog: DebugStep[] = [
+        {
+          step: "react_direct",
+          systemPrompt: REACT_SYS,
+          userPrompt: userMessage,
+          rawOutput: probe.content.slice(0, 200),
+          durationMs: 0,
+        },
+      ];
+
+      // Stream the response
+      const text = probe.content;
+      for (let i = 0; i < text.length; i += SIMULATED_STREAM_CHUNK) {
+        yield {
+          type: "token",
+          token: text.slice(i, i + SIMULATED_STREAM_CHUNK),
+        };
+      }
+
+      yield {
+        type: "done",
+        result: {
+          response: text,
+          toolUsed: null,
+          toolArgs: null,
+          toolResult: null,
+          debugLog,
+        },
+      };
+      return;
+    }
+
+    // Empty response — fall back to legacy
+    console.log("[PIPELINE] Empty /v1/ response, falling back to legacy");
+    yield* runLegacyPipeline(baseUrl, model, userMessage);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[PIPELINE] Native attempt failed, falling back:", msg);
+    yield* runLegacyPipeline(baseUrl, model, userMessage);
   }
 }

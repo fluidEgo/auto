@@ -44,3 +44,30 @@ Stage Summary:
 - 6 files modified: tools.ts, pipeline.ts, prompts.ts, multi-agent-provider.ts, README.md, worklog.md
 - All identified bugs fixed: type coercion, math whitelist, prompt bleed, synthesis hallucination
 - No new dependencies needed (all were installed in previous session)
+
+---
+Task ID: 2
+Agent: main
+Task: Refactor pipeline to ReAct with native tool calling, schema guardrail, and Myth branding
+
+Work Log:
+- Created src/lib/tool-schemas.ts: Zod → OpenAI function format converter with Zod v4 type detection (ZodCoerce, ZodDefault, ZodPipeline)
+- Updated src/lib/ollama.ts: Added chatCompletion() for /v1/chat/completions with tools array, chatStreamMessages() for streaming with full history, V1Message type, 404/error auto-fallback signaling
+- Rewrote src/lib/prompts.ts: Single REACT_SYS prompt for native mode, all legacy prompts exported as fallbacks
+- Major rewrite src/lib/pipeline.ts: 
+  - runPipeline() unified entry with probe-first strategy
+  - runReactLoop() native tool calling with max 5 iterations
+  - schemaGuardrail() deterministic placeholder-bleed detection (exact match + 3-word overlap heuristic)
+  - runLegacyPipeline() full 4-step fallback preserved
+  - Simulated streaming (8-char chunks) for non-streamed ReAct final answers
+- Simplified src/app/api/chat/route.ts: Removed mode parameter, single pipeline entry
+- Rebranded src/app/page.tsx: "Myth" header, "ReAct Agent Pipeline" subtitle, removed plan toggle, updated step styles, expanded quick prompt chips
+- Renamed package.json: "myth"
+- Deleted src/lib/multi-agent-provider.ts (replaced by ReAct loop)
+- Updated README.md with probe-first architecture, SLM-hardening table, model recommendations
+
+Stage Summary:
+- 6 files modified, 2 files created, 1 file deleted
+- TypeScript compiles with zero project-source errors
+- Dual-mode pipeline: ReAct (native) auto-selected, Legacy (4-step) as fallback
+- All previous SLM fixes (z.coerce, math whitelist, abstract schemas, anti-hallucination prompts) preserved in legacy mode

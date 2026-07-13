@@ -9,8 +9,6 @@ import {
   Loader2,
   Plug,
   Unplug,
-  ListOrdered,
-  Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -50,16 +48,15 @@ const STEP_STYLE: Record<string, string> = {
   execution: "bg-emerald-50 border-emerald-200 text-emerald-800",
   synthesis: "bg-violet-50 border-violet-200 text-violet-800",
   direct_synthesis: "bg-stone-50 border-stone-200 text-stone-700",
-  planning: "bg-orange-50 border-orange-200 text-orange-800",
-  exec_step_1: "bg-emerald-50 border-emerald-200 text-emerald-800",
-  exec_step_2: "bg-emerald-50 border-emerald-300 text-emerald-900",
-  exec_step_3: "bg-emerald-100 border-emerald-300 text-emerald-900",
+  react_iter_1: "bg-emerald-50 border-emerald-200 text-emerald-800",
+  react_iter_2: "bg-emerald-50 border-emerald-300 text-emerald-900",
+  react_direct: "bg-sky-50 border-sky-200 text-sky-800",
 };
 
 // Dynamic color for any exec_step_N
 function getStepStyle(stepName: string): string {
   if (STEP_STYLE[stepName]) return STEP_STYLE[stepName];
-  if (stepName.startsWith("exec_step_")) return STEP_STYLE["exec_step_3"];
+  if (stepName.startsWith("react_iter_")) return STEP_STYLE["react_iter_2"];
   if (stepName === "synthesis") return STEP_STYLE["synthesis"];
   return "bg-stone-50 border-stone-200 text-stone-700";
 }
@@ -217,7 +214,7 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [planMode, setPlanMode] = useState(false);
+
 
   /* ── refs ───────────────────────────────────────────────────────── */
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -288,7 +285,6 @@ export default function Home() {
           baseUrl: ollamaUrl,
           model: selectedModel,
           message: text,
-          mode: planMode ? "plan" : "single",
         }),
       });
 
@@ -409,7 +405,7 @@ export default function Home() {
       setLoading(false);
       setTimeout(() => inputRef.current?.focus(), 50);
     }
-  }, [input, selectedModel, loading, connStatus, ollamaUrl, planMode]);
+  }, [input, selectedModel, loading, connStatus, ollamaUrl]);
 
   /* ── keyboard shortcuts ─────────────────────────────────────────── */
   const handleChatKeyDown = (e: React.KeyboardEvent) => {
@@ -440,10 +436,10 @@ export default function Home() {
         <div className="mx-auto flex max-w-3xl items-center justify-between">
           <div>
             <h1 className="text-sm font-semibold text-gray-900">
-              SLM Agent Pipeline
+              Myth
             </h1>
             <p className="mt-0.5 text-[11px] leading-none text-gray-400">
-              Route → Extract → Execute → Synthesize
+              ReAct Agent Pipeline
             </p>
           </div>
           {messages.length > 0 && (
@@ -516,24 +512,6 @@ export default function Home() {
                 </select>
               </div>
             )}
-            {connStatus === "connected" && (
-              <button
-                type="button"
-                onClick={() => setPlanMode(!planMode)}
-                className={`flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs transition-colors ${
-                  planMode
-                    ? "border-orange-300 bg-orange-50 text-orange-700"
-                    : "border-gray-200 bg-gray-50 text-gray-500 hover:bg-gray-100"
-                }`}
-              >
-                {planMode ? (
-                  <ListOrdered size={11} />
-                ) : (
-                  <Zap size={11} />
-                )}
-                {planMode ? "Plan Mode" : "Single Tool"}
-              </button>
-            )}
             {connStatus === "error" && (
               <span className="text-red-500">{connError}</span>
             )}
@@ -561,12 +539,8 @@ export default function Home() {
                     "List files in src/lib",
                     "Search codebase for 'handleAuth'",
                     "Get markdown from https://example.com",
-                    ...(planMode
-                      ? [
-                          "Find the authentication function and show me how it works",
-                          "Search the codebase for API routes and read the main handler",
-                        ]
-                      : []),
+                    "Find the auth function and explain how it works",
+                    "Search codebase for API routes, then read the handler",
                   ].map((q) => (
                     <button
                       key={q}
