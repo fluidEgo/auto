@@ -1,179 +1,129 @@
-'use client';
+import React from 'react';
 
-import { useTheme, useWidgetState, useWidgetSDK } from '@nitrostack/widgets';
-
-/**
- * Example widget demonstrating NitroStack Widget SDK
- * This widget is fully compatible with OpenAI ChatGPT
- */
-
-interface CalculatorData {
-  operation: string;
-  a: number;
-  b: number;
-  result: number;
-  expression: string;
+interface BankingData {
+  transactionId: string;
+  applicantName: string;
+  riskScore: number;
+  status: string;
+  auditLog: string;
 }
 
-export default function CalculatorResult() {
-  // Use Widget SDK hooks
-  const theme = useTheme();
-  const { getToolOutput } = useWidgetSDK();
-  const [state, setState] = useWidgetState<{ viewMode: 'compact' | 'detailed' }>(() => ({
-    viewMode: 'detailed'
-  }));
+const dummyData: BankingData = {
+  transactionId: "FIN-8829-001X",
+  applicantName: "Jordan Vance",
+  riskScore: 78,
+  status: "requires_mediation",
+  auditLog: "High-velocity transfer detected. Flagged by AML pattern recognition. Identity document expiry date (2024-01-12) precedes current date."
+};
 
-  // Access tool output from Widget SDK
-  const data = getToolOutput<CalculatorData>();
-
-  if (!data) {
-    return (
-      <div style={{
-        padding: '24px',
-        textAlign: 'center',
-        color: theme === 'dark' ? '#fff' : '#000',
-      }}>
-        Loading...
-      </div>
-    );
-  }
-
-  const getOperationColor = (op: string) => {
-    const colors: Record<string, string> = {
-      add: '#10b981',
-      subtract: '#f59e0b',
-      multiply: '#3b82f6',
-      divide: '#8b5cf6'
-    };
-    return colors[op] || '#6b7280';
-  };
-
-  const getOperationIcon = (op: string) => {
-    const icons: Record<string, string> = {
-      add: '➕',
-      subtract: '➖',
-      multiply: '✖️',
-      divide: '➗'
-    };
-    return icons[op] || '🔢';
-  };
-
-  const isDark = theme === 'dark';
-  const bgColor = isDark ? '#1a1a1a' : '#ffffff';
-  const textColor = isDark ? '#ffffff' : '#000000';
-  const mutedColor = isDark ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.6)';
+export default function ComplianceResultPage() {
+  const isMediation = dummyData.status === 'requires_mediation';
+  const riskColor = dummyData.riskScore > 70 ? '#ef4444' : dummyData.riskScore > 30 ? '#f59e0b' : '#10b981';
 
   return (
     <div style={{
-      padding: '24px',
-      background: isDark
-        ? 'linear-gradient(135deg, #2d3748 0%, #1a202c 100%)'
-        : 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-      borderRadius: '16px',
-      color: 'white',
-      maxWidth: '400px',
-      boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
-      transition: 'all 0.3s ease',
+      padding: '20px',
+      backgroundColor: '#09090b',
+      minHeight: '100%',
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      fontFamily: 'sans-serif',
+      color: '#fafafa'
     }}>
       <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: '20px'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ fontSize: '32px' }}>
-            {getOperationIcon(data.operation)}
-          </span>
-          <div>
-            <h3 style={{ margin: 0, fontSize: '18px', opacity: 0.9 }}>
-              Calculator Result
-            </h3>
-            <p style={{ margin: '4px 0 0 0', fontSize: '14px', opacity: 0.7 }}>
-              {data.operation.charAt(0).toUpperCase() + data.operation.slice(1)}
-            </p>
-          </div>
-        </div>
-
-        {/* View mode toggle */}
-        <button
-          onClick={() => setState({
-            viewMode: state?.viewMode === 'compact' ? 'detailed' : 'compact'
-          })}
-          style={{
-            padding: '6px 12px',
-            borderRadius: '8px',
-            border: '1px solid rgba(255,255,255,0.3)',
-            background: 'rgba(255,255,255,0.1)',
-            color: 'white',
-            cursor: 'pointer',
-            fontSize: '12px',
-            transition: 'all 0.2s',
-          }}
-        >
-          {state?.viewMode === 'compact' ? '📊 Detailed' : '📋 Compact'}
-        </button>
-      </div>
-
-      <div style={{
-        background: 'rgba(255, 255, 255, 0.15)',
+        width: '100%',
+        maxWidth: '400px',
+        backgroundColor: '#18181b',
+        border: '1px solid #27272a',
         borderRadius: '12px',
-        padding: '20px',
-        backdropFilter: 'blur(10px)',
-        marginBottom: '16px'
+        padding: '24px',
+        boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.5)',
+        position: 'relative'
       }}>
+        {/* Receipt Top Edge Decor */}
         <div style={{
-          fontSize: '28px',
-          fontWeight: 'bold',
-          textAlign: 'center',
-          marginBottom: '12px',
-          fontFamily: 'monospace'
-        }}>
-          {data.expression}
+          position: 'absolute',
+          top: '0',
+          left: '0',
+          right: '0',
+          height: '4px',
+          background: isMediation ? '#ef4444' : '#10b981',
+          borderRadius: '12px 12px 0 0'
+        }} />
+
+        {/* Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '24px' }}>
+          <div>
+            <h2 style={{ margin: '0', fontSize: '18px', fontWeight: 'bold' }}>FinGate Audit</h2>
+            <span style={{ fontSize: '12px', color: '#a1a1aa' }}>Compliance Report</span>
+          </div>
+          <span style={{
+            padding: '4px 10px',
+            borderRadius: '9999px',
+            fontSize: '11px',
+            fontWeight: 'bold',
+            textTransform: 'uppercase',
+            backgroundColor: isMediation ? '#ef4444' : '#10b981',
+            color: '#fff'
+          }}>
+            {dummyData.status.replace('_', ' ')}
+          </span>
         </div>
 
-        {state?.viewMode === 'detailed' && (
-          <div style={{
-            display: 'flex',
-            justifyContent: 'space-around',
-            fontSize: '14px',
-            opacity: 0.9,
-            marginTop: '16px'
-          }}>
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: '12px', opacity: 0.7 }}>First</div>
-              <div style={{ fontWeight: 'bold', fontSize: '20px' }}>{data.a}</div>
-            </div>
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: '12px', opacity: 0.7 }}>Second</div>
-              <div style={{ fontWeight: 'bold', fontSize: '20px' }}>{data.b}</div>
-            </div>
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: '12px', opacity: 0.7 }}>Result</div>
-              <div style={{
-                fontWeight: 'bold',
-                fontSize: '24px',
-                color: '#fbbf24'
-              }}>
-                {data.result}
-              </div>
-            </div>
+        {/* Info Grid */}
+        <div style={{ borderTop: '1px dashed #3f3f46', borderBottom: '1px dashed #3f3f46', padding: '16px 0', marginBottom: '20px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
+            <span style={{ color: '#71717a', fontSize: '12px' }}>REFERENCE ID</span>
+            <span style={{ fontFamily: 'monospace', fontSize: '13px' }}>{dummyData.transactionId}</span>
           </div>
-        )}
-      </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span style={{ color: '#71717a', fontSize: '12px' }}>APPLICANT</span>
+            <span style={{ fontSize: '13px' }}>{dummyData.applicantName}</span>
+          </div>
+        </div>
 
-      <div style={{
-        fontSize: '12px',
-        textAlign: 'center',
-        opacity: 0.7,
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-      }}>
-        <span>✨ NitroStack Calculator</span>
-        <span style={{ fontSize: '10px' }}>
-          Theme: {theme || 'light'} | Mode: {state?.viewMode || 'detailed'}
-        </span>
+        {/* Risk Score */}
+        <div style={{ marginBottom: '24px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <span style={{ fontSize: '12px', fontWeight: '600' }}>RISK SCORE</span>
+            <span style={{ fontSize: '18px', fontWeight: 'bold', color: riskColor }}>{dummyData.riskScore}%</span>
+          </div>
+          <div style={{ height: '6px', width: '100%', backgroundColor: '#27272a', borderRadius: '3px' }}>
+            <div style={{ 
+              height: '100%', 
+              width: `${dummyData.riskScore}%`, 
+              backgroundColor: riskColor,
+              borderRadius: '3px',
+              transition: 'width 0.5s ease'
+            }} />
+          </div>
+        </div>
+
+        {/* Audit Log */}
+        <div style={{ 
+          backgroundColor: '#09090b', 
+          padding: '12px', 
+          borderRadius: '8px', 
+          border: '1px solid #27272a' 
+        }}>
+          <span style={{ fontSize: '10px', color: '#71717a', fontWeight: 'bold', display: 'block', marginBottom: '6px' }}>LOG SUMMARY</span>
+          <p style={{ 
+            margin: '0', 
+            fontSize: '12px', 
+            lineHeight: '1.5', 
+            color: '#d4d4d8',
+            fontStyle: 'italic' 
+          }}>
+            "{dummyData.auditLog}"
+          </p>
+        </div>
+
+        <div style={{ marginTop: '24px', textAlign: 'center' }}>
+          <span style={{ fontSize: '10px', color: '#3f3f46', letterSpacing: '1px' }}>
+            VERIFIED SECURE • FINGATE SYSTEMS
+          </span>
+        </div>
       </div>
     </div>
   );
