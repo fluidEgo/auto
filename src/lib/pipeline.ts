@@ -17,14 +17,7 @@
 
 import { chat, chatStream, chatCompletion, chatStreamMessages } from "./ollama";
 import type { V1Message } from "./ollama";
-import {
-  tools,
-  getToolSchemaJSON,
-  runTool,
-  toolNames,
-} from "./tools";
-import { getToolDefinitions } from "./tool-schemas";
-import type { ToolCall } from "./tool-schemas";
+import { mcpClient } from "./mcp-client"; // NEW: Using the MCP client
 import {
   REACT_SYS,
   ROUTE_SYS,
@@ -34,6 +27,7 @@ import {
   DIRECT_SYS,
 } from "./prompts";
 import { z } from "zod";
+import * as crypto from "crypto";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -48,7 +42,7 @@ export interface DebugStep {
 }
 
 export interface PipelineEvent {
-  type: "debug" | "token" | "done";
+  type: "debug" | "token" | "done" | "mediation_required";
   debug?: DebugStep;
   token?: string;
   result?: {
@@ -59,6 +53,25 @@ export interface PipelineEvent {
     debugLog: DebugStep[];
     error?: string;
   };
+  // NEW: Added payload for the mediation pause
+  payload?: {
+    toolName: string;
+    args: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+    reason?: string;
+  };
+}
+
+export function getToolDefinitions() {
+  const availableTools = mcpClient.getTools();
+  return availableTools.map((tool) => ({
+    type: "function",
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters || tool.inputSchema
+    }
+  }));
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -79,11 +92,14 @@ function schemaGuardrail(
   args: Record<string, unknown>,
   userMessage: string
 ): Record<string, unknown> {
-  const tool = tools[toolName];
+  // NEW: Fetch tools dynamically from the MCP client
+  const availableTools = mcpClient.getTools();
+  const tool = availableTools.find((t) => t.name === toolName);
   if (!tool) return args;
 
-  const shape = (tool.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>)
-    .shape;
+  // Support both Zod shape and standard parameter properties from MCP
+  const shape = (tool.parameters?.shape || tool.inputSchema?.shape) as Record<string, any>;
+  if (!shape) return args;
   const fixed = { ...args };
 
   for (const [key, val] of Object.entries(shape)) {
@@ -233,25 +249,49 @@ async function* runReactLoop(
         }
 
         // Execute tool
+        // Execute tool via NitroStack MCP Client
         const execT = Date.now();
-        const result = args
-          ? await runTool(toolName, args)
-          : {
-              ok: false as const,
-              data: null,
-              error: "Failed to parse tool arguments",
-            };
+        const idempotencyKey = crypto.randomUUID(); // Ensures the frontend doesn't double-charge on retry
+        
+        const result = await mcpClient.callTool({
+          name: toolName,
+          arguments: args || {},
+          metadata: {
+            sessionId: "current-user-session",
+            idempotencyKey
+          }
+        });
+        
         const execMs = Date.now() - execT;
 
-        const truncated = result.ok
-          ? truncateResult(result.data)
-          : null;
+        // 🚨 TASK 3.1: THE INTERCEPTION GATE 🚨
+        if (result.status === 'requires_mediation') {
+          console.log(`[REACT] Mediation required for ${toolName}`);
+          yield {
+            type: "mediation_required",
+            payload: {
+              toolName,
+              args: args || {},
+              metadata: result.metadata,
+              reason: result.reason || "High risk operation requires user approval"
+            }
+          };
+          return; // 🛑 PAUSE THE PIPELINE. Frontend takes over here.
+        }
+
+        // Handle success/failure states using the new MCP payload structure
+        const isSuccess = result.status === 'success';
+        const toolData = isSuccess ? result.data : null;
+        const toolError = !isSuccess ? result.error : undefined;
+        
+        // Feed into your existing truncation engine
+        const truncated = isSuccess ? truncateResult(toolData) : null;
         const toolOutput = JSON.stringify(
-          result.ok ? truncated : { error: result.error }
+          isSuccess ? truncated : { error: toolError || "Tool execution failed" }
         );
 
         console.log(
-          `[REACT]   ${toolName}(${args ? JSON.stringify(args) : "PARSE_FAILED"}) → ${result.ok ? "OK" : "FAILED"} (${execMs}ms)`
+          `[REACT]   ${toolName}(${args ? JSON.stringify(args) : "PARSE_FAILED"}) → ${isSuccess ? "OK" : "FAILED"} (${execMs}ms)`
         );
 
         // Append tool result to message history
@@ -594,8 +634,12 @@ async function* runLegacyPipeline(
 
     let toolName: string | null = null;
     let isDirect = false;
+    // 1. We need to put this line back!
     const toolMatch = routeRaw.match(/TOOL:\s*(\w+)/);
-    if (toolMatch && tools[toolMatch[1]]) {
+    const availableTools = mcpClient.getTools();
+
+    // 2. Added ": any" to 't' to satisfy TypeScript's strict mode
+    if (toolMatch && availableTools.find((t: any) => t.name === toolMatch[1])) {
       toolName = toolMatch[1];
     } else if (routeRaw.includes("DIRECT_ANSWER") && !toolMatch) {
       isDirect = true;
@@ -649,7 +693,7 @@ async function* runLegacyPipeline(
       return;
     }
 
-    if (!toolName || !tools[toolName]) {
+    if (!toolName || !mcpClient.getTools().find((t: any) => t.name === toolName)) {
       const fallback = keywordFallback(userMessage);
       if (fallback) toolName = fallback;
       else {
@@ -676,7 +720,9 @@ async function* runLegacyPipeline(
 
     // ── STEP 2: EXTRACTION ──
     console.log("[LEGACY] ── Step 2: EXTRACTION ──");
-    const schemaJSON = getToolSchemaJSON(toolName);
+    const availableTools = mcpClient.getTools();
+    const tool = availableTools.find((t: any) => t.name === toolName);
+    const schemaJSON = JSON.stringify(tool?.parameters || tool?.inputSchema || {});
     const extractSys = EXTRACT_SYS
       .replace("{{TOOL_NAME}}", toolName)
       .replace("{{SCHEMA}}", schemaJSON)
@@ -708,12 +754,16 @@ async function* runLegacyPipeline(
       attempts = 2;
     }
 
-    if (!args) {
-      const tool = tools[toolName];
-      const shape = (
-        tool.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>
-      ).shape;
-      const fields = Object.keys(shape).join(", ");
+   if (!args) {
+  const availableTools = mcpClient.getTools();
+  const tool = availableTools.find((t: any) => t.name === toolName);
+  
+  if (!tool) return args;
+
+  // Extract the shape dynamically
+  const shape = (tool.parameters?.shape || tool.inputSchema?.shape || {});
+  const fields = Object.keys(shape).join(" ");
+  // ... continue with your existing logic using 'fields'
       const directPrompt = `Output a JSON object with these fields: ${fields}\n\nTool: ${toolName}\nUser message: ${userMessage}\n\nOutput JSON:`;
       extractRaw = await chat(
         baseUrl,
@@ -760,13 +810,39 @@ async function* runLegacyPipeline(
     args = schemaGuardrail(toolName, args, userMessage);
 
     // ── STEP 3: EXECUTION ──
+    // ── STEP 3: EXECUTION ──
     console.log("[LEGACY] ── Step 3: EXECUTION ──");
     const execT = Date.now();
-    const toolResult = await runTool(toolName, args);
+    const idempotencyKey = crypto.randomUUID();
+    
+    const toolResult = await mcpClient.callTool({
+      name: toolName,
+      arguments: args,
+      metadata: {
+        sessionId: "current-user-session",
+        idempotencyKey
+      }
+    });
+    
     const execMs = Date.now() - execT;
-    const truncatedData = toolResult.data
-      ? truncateResult(toolResult.data)
-      : null;
+
+    // 🚨 TASK 3.1: THE INTERCEPTION GATE (Legacy) 🚨
+    if (toolResult.status === 'requires_mediation') {
+      console.log(`[LEGACY] Mediation required for ${toolName}`);
+      yield {
+        type: "mediation_required",
+        payload: {
+          toolName,
+          args,
+          metadata: toolResult.metadata,
+          reason: toolResult.reason || "High risk operation requires user approval"
+        }
+      };
+      return; // 🛑 PAUSE THE PIPELINE.
+    }
+
+    const isSuccess = toolResult.status === 'success';
+    const truncatedData = isSuccess ? truncateResult(toolResult.data) : null;
 
     const execDebug: DebugStep = {
       step: "execution",
@@ -775,7 +851,7 @@ async function* runLegacyPipeline(
       rawOutput: JSON.stringify(truncatedData, null, 2),
       parsed: truncatedData,
       durationMs: execMs,
-      error: toolResult.ok ? undefined : toolResult.error,
+      error: isSuccess ? undefined : toolResult.error,
     };
     debugLog.push(execDebug);
     yield { type: "debug", debug: execDebug };
