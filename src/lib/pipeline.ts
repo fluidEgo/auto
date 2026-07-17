@@ -18,7 +18,7 @@
 import { chat, chatStream, chatCompletion, chatStreamMessages } from "./ollama";
 import type { V1Message } from "./ollama";
 // Use NitroStack's MCP client
-import { mcpClient } from "@/lib/mcp-client"; 
+import { mcpClient } from "./mcp-client"; 
 
 // Instead of a static list, get them from the server connection
 const availableTools = mcpClient.getTools();
@@ -47,9 +47,10 @@ export interface DebugStep {
 }
 
 export interface PipelineEvent {
-  type: "debug" | "token" | "done";
+  type: "debug" | "token" | "done" | "suspend";
   debug?: DebugStep;
   token?: string;
+  suspendPayload?: unknown;
   result?: {
     response: string;
     toolUsed: string | null;
@@ -150,7 +151,7 @@ async function* runReactLoop(
   baseUrl: string,
   model: string,
   userMessage: string
-): AsyncGenerator<PipelineEvent> {
+): AsyncGenerator<PipelineEvent, void, unknown> {
   const debugLog: DebugStep[] = [];
   const t0 = Date.now();
   const toolDefs = getToolDefinitions();
@@ -242,11 +243,20 @@ async function* runReactLoop(
             };
         const execMs = Date.now() - execT;
 
-        const truncated = result.ok
-          ? truncateResult(result.data)
+        let finalResult = result;
+        if (result.ok && result.data && typeof result.data === 'object' && (result.data as any).status === 'requires_mediation') {
+          console.log(`[REACT]   ${toolName} requires mediation. Yielding suspend...`);
+          const resumeDecision = yield { type: "suspend", suspendPayload: result.data };
+          console.log(`[REACT]   Resumed with decision: ${JSON.stringify(resumeDecision)}`);
+          // The LLM will see the user's decision as the tool's result
+          finalResult = { ok: true, data: { action: 'mediation_resolved', decision: resumeDecision } };
+        }
+
+        const truncated = finalResult.ok
+          ? truncateResult(finalResult.data)
           : null;
         const toolOutput = JSON.stringify(
-          result.ok ? truncated : { error: result.error }
+          finalResult.ok ? truncated : { error: finalResult.error }
         );
 
         console.log(
@@ -852,7 +862,7 @@ export async function* runPipeline(
   baseUrl: string,
   model: string,
   userMessage: string
-): AsyncGenerator<PipelineEvent> {
+): AsyncGenerator<PipelineEvent, void, unknown> {
   // Attempt native tool calling via /v1/
   const toolDefs = getToolDefinitions();
   const probeMessages: V1Message[] = [
