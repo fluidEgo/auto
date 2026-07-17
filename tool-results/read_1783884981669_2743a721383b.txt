@@ -1,0 +1,804 @@
+     1→"use client";
+     2→
+     3→import React, { useState, useRef, useEffect, useCallback } from "react";
+     4→import { motion, AnimatePresence } from "framer-motion";
+     5→import {
+     6→  Send,
+     7→  Bot,
+     8→  User,
+     9→  Settings,
+    10→  ChevronRight,
+    11→  Zap,
+    12→  Search,
+    13→  Calculator,
+    14→  Cloud,
+    15→  Info,
+    16→  X,
+    17→  Loader2,
+    18→  Copy,
+    19→  Check,
+    20→  Trash2,
+    21→  MessageSquare,
+    22→  Cpu,
+    23→  Globe,
+    24→} from "lucide-react";
+    25→import { Button } from "@/components/ui/button";
+    26→import { Textarea } from "@/components/ui/textarea";
+    27→import { ScrollArea } from "@/components/ui/scroll-area";
+    28→import { Badge } from "@/components/ui/badge";
+    29→import { Separator } from "@/components/ui/separator";
+    30→import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+    31→
+    32→// ─── Types ───────────────────────────────────────────────────────────────────
+    33→
+    34→interface PipelineStep {
+    35→  stage: string;
+    36→  label: string;
+    37→  icon: string;
+    38→  detail?: string;
+    39→  timestamp: number;
+    40→  durationMs?: number;
+    41→}
+    42→
+    43→interface Message {
+    44→  id: string;
+    45→  role: "user" | "assistant";
+    46→  content: string;
+    47→  steps?: PipelineStep[];
+    48→  toolUsed?: string | null;
+    49→  toolArgs?: Record<string, unknown> | null;
+    50→  toolResult?: unknown;
+    51→  error?: string;
+    52→  isStreaming?: boolean;
+    53→}
+    54→
+    55→interface ServerStatus {
+    56→  status: string;
+    57→  ollamaAvailable: boolean;
+    58→  simulationMode: boolean;
+    59→  model: string;
+    60→  tools: string[];
+    61→  architecture: string;
+    62→}
+    63→
+    64→// ─── Pipeline Step Badge Component ────────────────────────────────────────────
+    65→
+    66→function PipelineSteps({ steps }: { steps: PipelineStep[] }) {
+    67→  if (!steps || steps.length === 0) return null;
+    68→
+    69→  return (
+    70→    <div className="mb-3">
+    71→      <div className="flex items-center flex-wrap gap-1.5">
+    72→        {steps.map((step, i) => (
+    73→          <React.Fragment key={`${step.stage}-${i}-${step.timestamp}`}>
+    74→            <TooltipProvider delayDuration={300}>
+    75→              <Tooltip>
+    76→                <TooltipTrigger asChild>
+    77→                  <motion.div
+    78→                    initial={{ opacity: 0, scale: 0.8 }}
+    79→                    animate={{ opacity: 1, scale: 1 }}
+    80→                    transition={{ duration: 0.3, delay: i * 0.05 }}
+    81→                    className="flex items-center gap-1.5"
+    82→                  >
+    83→                    <Badge
+    84→                      variant="outline"
+    85→                      className={`
+    86→                        text-xs py-0.5 px-2 border font-mono select-none
+    87→                        ${step.stage === "error" ? "border-red-500/50 bg-red-500/10 text-red-400" : ""}
+    88→                        ${step.stage === "done" ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400" : ""}
+    89→                        ${step.stage === "routing" ? "border-amber-500/50 bg-amber-500/10 text-amber-400" : ""}
+    90→                        ${step.stage === "extracting" ? "border-blue-400/50 bg-blue-400/10 text-blue-400" : ""}
+    91→                        ${step.stage === "executing" ? "border-purple-400/50 bg-purple-400/10 text-purple-400" : ""}
+    92→                        ${step.stage === "synthesizing" ? "border-cyan-400/50 bg-cyan-400/10 text-cyan-400" : ""}
+    93→                        ${step.stage === "direct" ? "border-slate-400/50 bg-slate-400/10 text-slate-400" : ""}
+    94→                      `}
+    95→                    >
+    96→                      <span className="text-[10px]">{step.icon}</span>
+    97→                      <span>{step.label}</span>
+    98→                      {step.durationMs != null && step.durationMs > 0 && (
+    99→                        <span className="text-[10px] opacity-60 ml-1">{step.durationMs}ms</span>
+   100→                      )}
+   101→                    </Badge>
+   102→                  </motion.div>
+   103→                </TooltipTrigger>
+   104→                <TooltipContent side="bottom" className="max-w-xs text-xs">
+   105→                  {step.detail || step.label}
+   106→                </TooltipContent>
+   107→              </Tooltip>
+   108→            </TooltipProvider>
+   109→            {i < steps.length - 1 && (
+   110→              <ChevronRight className="w-3 h-3 text-muted-foreground/40 shrink-0" />
+   111→            )}
+   112→          </React.Fragment>
+   113→        ))}
+   114→      </div>
+   115→    </div>
+   116→  );
+   117→}
+   118→
+   119→// ─── Tool Call Card (expanded view) ──────────────────────────────────────────
+   120→
+   121→function ToolCallCard({
+   122→  toolUsed,
+   123→  toolArgs,
+   124→  toolResult,
+   125→}: {
+   126→  toolUsed: string;
+   127→  toolArgs: Record<string, unknown> | null;
+   128→  toolResult: unknown;
+   129→}) {
+   130→  const [expanded, setExpanded] = useState(false);
+   131→
+   132→  const toolIcons: Record<string, React.ReactNode> = {
+   133→    get_weather: <Cloud className="w-4 h-4" />,
+   134→    search_knowledge_base: <Search className="w-4 h-4" />,
+   135→    calculate_math: <Calculator className="w-4 h-4" />,
+   136→  };
+   137→
+   138→  return (
+   139→    <div className="my-2 rounded-lg border border-border/50 bg-muted/30 overflow-hidden">
+   140→      <button
+   141→        onClick={() => setExpanded(!expanded)}
+   142→        className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-muted/50 transition-colors text-left"
+   143→      >
+   144→        {toolIcons[toolUsed] || <Zap className="w-4 h-4" />}
+   145→        <span className="font-medium font-mono text-xs">{toolUsed}</span>
+   146→        <span className="text-muted-foreground text-xs">
+   147→          {toolArgs ? Object.entries(toolArgs).map(([k, v]) => `${k}="${v}"`).join(", ") : ""}
+   148→        </span>
+   149→        <ChevronRight
+   150→          className={`w-3.5 h-3.5 ml-auto text-muted-foreground transition-transform ${expanded ? "rotate-90" : ""}`}
+   151→        />
+   152→      </button>
+   153→      <AnimatePresence>
+   154→        {expanded && (
+   155→          <motion.div
+   156→            initial={{ height: 0, opacity: 0 }}
+   157→            animate={{ height: "auto", opacity: 1 }}
+   158→            exit={{ height: 0, opacity: 0 }}
+   159→            transition={{ duration: 0.2 }}
+   160→            className="overflow-hidden"
+   161→          >
+   162→            <Separator />
+   163→            <div className="px-3 py-2">
+   164→              <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1">Result</p>
+   165→              <pre className="text-xs font-mono text-foreground/80 bg-muted/50 rounded p-2 overflow-x-auto max-h-40 whitespace-pre-wrap">
+   166→                {JSON.stringify(toolResult, null, 2)}
+   167→              </pre>
+   168→            </div>
+   169→          </motion.div>
+   170→        )}
+   171→      </AnimatePresence>
+   172→    </div>
+   173→  );
+   174→}
+   175→
+   176→// ─── Message Bubble ───────────────────────────────────────────────────────────
+   177→
+   178→function MessageBubble({
+   179→  message,
+   180→  onCopy,
+   181→}: {
+   182→  message: Message;
+   183→  onCopy: (text: string) => void;
+   184→}) {
+   185→  const isUser = message.role === "user";
+   186→
+   187→  return (
+   188→    <motion.div
+   189→      initial={{ opacity: 0, y: 10 }}
+   190→      animate={{ opacity: 1, y: 0 }}
+   191→      transition={{ duration: 0.3 }}
+   192→      className={`flex gap-3 ${isUser ? "justify-end" : ""}`}
+   193→    >
+   194→      {!isUser && (
+   195→        <div className="shrink-0 mt-0.5">
+   196→          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-sm">
+   197→            <Bot className="w-4 h-4 text-white" />
+   198→          </div>
+   199→        </div>
+   200→      )}
+   201→
+   202→      <div className={`max-w-[85%] md:max-w-[75%] ${isUser ? "order-first" : ""}`}>
+   203→        {message.role === "assistant" && message.steps && message.steps.length > 0 && (
+   204→          <PipelineSteps steps={message.steps} />
+   205→        )}
+   206→
+   207→        <div
+   208→          className={`
+   209→            rounded-2xl px-4 py-3 text-sm leading-relaxed
+   210→            ${isUser
+   211→              ? "bg-primary text-primary-foreground rounded-br-md"
+   212→              : "bg-card border border-border/60 rounded-bl-md"
+   213→            }
+   214→          `}
+   215→        >
+   216→          {message.isStreaming && !message.content ? (
+   217→            <div className="flex items-center gap-2 text-muted-foreground">
+   218→              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+   219→              <span className="text-xs">Thinking...</span>
+   220→            </div>
+   221→          ) : (
+   222→            <div className="whitespace-pre-wrap break-words">
+   223→              {message.content}
+   224→              {message.isStreaming && (
+   225→                <span className="inline-block w-1.5 h-4 bg-foreground/60 ml-0.5 animate-pulse rounded-sm" />
+   226→              )}
+   227→            </div>
+   228→          )}
+   229→        </div>
+   230→
+   231→        {!isUser && message.toolUsed && !message.isStreaming && (
+   232→          <ToolCallCard
+   233→            toolUsed={message.toolUsed}
+   234→            toolArgs={message.toolArgs}
+   235→            toolResult={message.toolResult}
+   236→          />
+   237→        )}
+   238→
+   239→        {!isUser && !message.isStreaming && message.content && (
+   240→          <div className="flex items-center gap-1 mt-1 ml-1">
+   241→            <button
+   242→              onClick={() => onCopy(message.content)}
+   243→              className="text-muted-foreground/50 hover:text-muted-foreground transition-colors p-1 rounded"
+   244→              title="Copy response"
+   245→            >
+   246→              <Copy className="w-3 h-3" />
+   247→            </button>
+   248→          </div>
+   249→        )}
+   250→      </div>
+   251→
+   252→      {isUser && (
+   253→        <div className="shrink-0 mt-0.5">
+   254→          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-slate-600 to-slate-800 flex items-center justify-center shadow-sm">
+   255→            <User className="w-4 h-4 text-white" />
+   256→          </div>
+   257→        </div>
+   258→      )}
+   259→    </motion.div>
+   260→  );
+   261→}
+   262→
+   263→// ─── Settings Panel ───────────────────────────────────────────────────────────
+   264→
+   265→function SettingsPanel({
+   266→  status,
+   267→  onClose,
+   268→}: {
+   269→  status: ServerStatus | null;
+   270→  onClose: () => void;
+   271→}) {
+   272→  return (
+   273→    <motion.div
+   274→      initial={{ x: 320, opacity: 0 }}
+   275→      animate={{ x: 0, opacity: 1 }}
+   276→      exit={{ x: 320, opacity: 0 }}
+   277→      transition={{ type: "spring", damping: 25, stiffness: 250 }}
+   278→      className="absolute inset-y-0 right-0 w-80 bg-card border-l border-border/60 z-20 flex flex-col"
+   279→    >
+   280→      <div className="flex items-center justify-between px-4 py-3 border-b border-border/60">
+   281→        <h2 className="font-semibold text-sm flex items-center gap-2">
+   282→          <Settings className="w-4 h-4" />
+   283→          Settings
+   284→        </h2>
+   285→        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onClose}>
+   286→          <X className="w-4 h-4" />
+   287→        </Button>
+   288→      </div>
+   289→
+   290→      <ScrollArea className="flex-1">
+   291→        <div className="p-4 space-y-6">
+   292→          {/* Architecture */}
+   293→          <section>
+   294→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   295→              Architecture
+   296→            </h3>
+   297→            <div className="space-y-3">
+   298→              <div className="flex items-center gap-2 text-sm">
+   299→                <Cpu className="w-4 h-4 text-amber-500" />
+   300→                <span>Tool-RAG Pipeline</span>
+   301→              </div>
+   302→              <div className="text-xs text-muted-foreground bg-muted/50 rounded-lg p-3 font-mono space-y-1">
+   303→                <p>Route → Extract → Execute → Synthesize</p>
+   304→                <p className="text-muted-foreground/70">JIT schema injection per tool</p>
+   305→                <p className="text-muted-foreground/70">Minimal prompts (&lt;100 tokens each)</p>
+   306→              </div>
+   307→            </div>
+   308→          </section>
+   309→
+   310→          <Separator />
+   311→
+   312→          {/* Model */}
+   313→          <section>
+   314→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   315→              Model
+   316→            </h3>
+   317→            <div className="space-y-2 text-sm">
+   318→              <div className="flex items-center justify-between">
+   319→                <span className="text-muted-foreground">Model</span>
+   320→                <code className="text-xs bg-muted/50 px-2 py-0.5 rounded">{status?.model || "qwen2.5:3b"}</code>
+   321→              </div>
+   322→              <div className="flex items-center justify-between">
+   323→                <span className="text-muted-foreground">Inference</span>
+   324→                <div className="flex items-center gap-1.5">
+   325→                  <div className={`w-2 h-2 rounded-full ${status?.ollamaAvailable ? "bg-emerald-500" : "bg-amber-500"}`} />
+   326→                  <span className="text-xs">{status?.ollamaAvailable ? "Ollama Live" : "Simulation Mode"}</span>
+   327→                </div>
+   328→              </div>
+   329→              <div className="flex items-center justify-between">
+   330→                <span className="text-muted-foreground">Endpoint</span>
+   331→                <code className="text-xs bg-muted/50 px-2 py-0.5 rounded">localhost:11434</code>
+   332→              </div>
+   333→            </div>
+   334→          </section>
+   335→
+   336→          <Separator />
+   337→
+   338→          {/* Tools */}
+   339→          <section>
+   340→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   341→              MCP Tools
+   342→            </h3>
+   343→            <div className="space-y-2">
+   344→              {[
+   345→                { name: "get_weather", icon: <Cloud className="w-3.5 h-3.5" />, desc: "Weather for a location" },
+   346→                { name: "search_knowledge_base", icon: <Search className="w-3.5 h-3.5" />, desc: "Search knowledge base" },
+   347→                { name: "calculate_math", icon: <Calculator className="w-3.5 h-3.5" />, desc: "Evaluate math expression" },
+   348→              ].map((tool) => (
+   349→                <div
+   350→                  key={tool.name}
+   351→                  className="flex items-center gap-3 p-2 rounded-lg bg-muted/30 hover:bg-muted/50 transition-colors"
+   352→                >
+   353→                  <div className="text-muted-foreground">{tool.icon}</div>
+   354→                  <div>
+   355→                    <p className="text-xs font-mono font-medium">{tool.name}</p>
+   356→                    <p className="text-[11px] text-muted-foreground">{tool.desc}</p>
+   357→                  </div>
+   358→                </div>
+   359→              ))}
+   360→            </div>
+   361→          </section>
+   362→
+   363→          <Separator />
+   364→
+   365→          {/* How it works */}
+   366→          <section>
+   367→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   368→              How It Works
+   369→            </h3>
+   370→            <div className="text-xs text-muted-foreground space-y-2 leading-relaxed">
+   371→              <p>
+   372→                Instead of stuffing all tool schemas into one giant system prompt (which
+   373→                degrades 3B models), this agent uses <strong className="text-foreground">Tool-RAG</strong>:
+   374→              </p>
+   375→              <ol className="list-decimal list-inside space-y-1 pl-1">
+   376→                <li><strong className="text-foreground">Route</strong> — A micro-prompt classifies the intent</li>
+   377→                <li><strong className="text-foreground">Extract</strong> — Only the chosen tool&apos;s schema is injected</li>
+   378→                <li><strong className="text-foreground">Execute</strong> — Tool runs via MCP server</li>
+   379→                <li><strong className="text-foreground">Synthesize</strong> — Final LLM call generates the answer</li>
+   380→              </ol>
+   381→              <p>
+   382→                Each prompt stays under ~100 tokens, keeping the 3B model sharp.
+   383→                If JSON extraction fails, a correction retry fires automatically.
+   384→              </p>
+   385→            </div>
+   386→          </section>
+   387→
+   388→          <Separator />
+   389→
+   390→          {/* Suggested Prompts */}
+   391→          <section>
+   392→            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">
+   393→              Try These
+   394→            </h3>
+   395→            <div className="space-y-1.5">
+   396→              {[
+   397→                "What's the weather in Tokyo?",
+   398→                "Calculate 2^10 + sqrt(144)",
+   399→                "Search for Tool-RAG architecture",
+   400→                "Hello, what can you do?",
+   401→              ].map((p) => (
+   402→                <p key={p} className="text-xs text-muted-foreground/70 font-mono bg-muted/30 rounded px-2 py-1.5">
+   403→                  {p}
+   404→                </p>
+   405→              ))}
+   406→            </div>
+   407→          </section>
+   408→        </div>
+   409→      </ScrollArea>
+   410→    </motion.div>
+   411→  );
+   412→}
+   413→
+   414→// ─── Main Page Component ──────────────────────────────────────────────────────
+   415→
+   416→export default function Home() {
+   417→  const [messages, setMessages] = useState<Message[]>([]);
+   418→  const [input, setInput] = useState("");
+   419→  const [isLoading, setIsLoading] = useState(false);
+   420→  const [status, setStatus] = useState<ServerStatus | null>(null);
+   421→  const [showSettings, setShowSettings] = useState(false);
+   422→  const [copiedId, setCopiedId] = useState<string | null>(null);
+   423→  const messagesEndRef = useRef<HTMLDivElement>(null);
+   424→  const textareaRef = useRef<HTMLTextAreaElement>(null);
+   425→  const abortRef = useRef<AbortController | null>(null);
+   426→
+   427→  // Fetch server status on mount
+   428→  useEffect(() => {
+   429→    fetch("/api/chat")
+   430→      .then((r) => r.json())
+   431→      .then(setStatus)
+   432→      .catch(() => {});
+   433→  }, []);
+   434→
+   435→  // Auto-scroll to bottom
+   436→  const scrollToBottom = useCallback(() => {
+   437→    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+   438→  }, []);
+   439→
+   440→  useEffect(() => {
+   441→    scrollToBottom();
+   442→  }, [messages, scrollToBottom]);
+   443→
+   444→  // Handle copy
+   445→  const handleCopy = useCallback((text: string) => {
+   446→    navigator.clipboard.writeText(text);
+   447→    // We'll flash a checkmark via state
+   448→  }, []);
+   449→
+   450→  // Send message
+   451→  const handleSend = useCallback(async () => {
+   452→    const trimmed = input.trim();
+   453→    if (!trimmed || isLoading) return;
+   454→
+   455→    setInput("");
+   456→    const userMsg: Message = {
+   457→      id: crypto.randomUUID(),
+   458→      role: "user",
+   459→      content: trimmed,
+   460→    };
+   461→
+   462→    const assistantId = crypto.randomUUID();
+   463→    const assistantMsg: Message = {
+   464→      id: assistantId,
+   465→      role: "assistant",
+   466→      content: "",
+   467→      steps: [],
+   468→      isStreaming: true,
+   469→    };
+   470→
+   471→    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+   472→    setIsLoading(true);
+   473→
+   474→    try {
+   475→      abortRef.current = new AbortController();
+   476→
+   477→      const response = await fetch("/api/chat", {
+   478→        method: "POST",
+   479→        headers: { "Content-Type": "application/json" },
+   480→        body: JSON.stringify({ message: trimmed }),
+   481→        signal: abortRef.current.signal,
+   482→      });
+   483→
+   484→      if (!response.ok || !response.body) {
+   485→        throw new Error(`HTTP ${response.status}`);
+   486→      }
+   487→
+   488→      const reader = response.body.getReader();
+   489→      const decoder = new TextDecoder();
+   490→      let buffer = "";
+   491→      let currentSteps: PipelineStep[] = [];
+   492→
+   493→      while (true) {
+   494→        const { done, value } = await reader.read();
+   495→        if (done) break;
+   496→
+   497→        buffer += decoder.decode(value, { stream: true });
+   498→        const lines = buffer.split("\n");
+   499→        buffer = lines.pop() || "";
+   500→
+   501→        for (const line of lines) {
+   502→          if (!line.startsWith("event:") && !line.startsWith("data:")) continue;
+   503→
+   504→          if (line.startsWith("event:")) {
+   505→            const eventType = line.slice(6).trim();
+   506→            const nextLine = lines[lines.indexOf(line) + 1];
+   507→            if (!nextLine?.startsWith("data:")) continue;
+   508→            const dataStr = nextLine.slice(5).trim();
+   509→
+   510→            if (eventType === "step") {
+   511→              try {
+   512→                const step: PipelineStep = JSON.parse(dataStr);
+   513→                // Update steps in real-time — replace last step of same stage
+   514→                currentSteps = currentSteps.filter((s) => s.stage !== step.stage);
+   515→                currentSteps.push(step);
+   516→                setMessages((prev) =>
+   517→                  prev.map((m) =>
+   518→                    m.id === assistantId ? { ...m, steps: [...currentSteps] } : m
+   519→                  )
+   520→                );
+   521→              } catch {
+   522→                // skip
+   523→              }
+   524→            } else if (eventType === "token") {
+   525→              try {
+   526→                const { content } = JSON.parse(dataStr);
+   527→                setMessages((prev) =>
+   528→                  prev.map((m) =>
+   529→                    m.id === assistantId
+   530→                      ? { ...m, content: m.content + content }
+   531→                      : m
+   532→                  )
+   533→                );
+   534→              } catch {
+   535→                // skip
+   536→              }
+   537→            } else if (eventType === "done") {
+   538→              try {
+   539→                const done = JSON.parse(dataStr);
+   540→                setMessages((prev) =>
+   541→                  prev.map((m) =>
+   542→                    m.id === assistantId
+   543→                      ? {
+   544→                          ...m,
+   545→                          content: done.response || m.content,
+   546→                          toolUsed: done.toolUsed,
+   547→                          toolArgs: done.toolArgs,
+   548→                          toolResult: done.toolResult,
+   549→                          steps: done.steps || currentSteps,
+   550→                          isStreaming: false,
+   551→                          error: done.error,
+   552→                        }
+   553→                      : m
+   554→                  )
+   555→                );
+   556→              } catch {
+   557→                // skip
+   558→              }
+   559→            } else if (eventType === "error") {
+   560→              try {
+   561→                const { error } = JSON.parse(dataStr);
+   562→                setMessages((prev) =>
+   563→                  prev.map((m) =>
+   564→                    m.id === assistantId
+   565→                      ? {
+   566→                          ...m,
+   567→                          content: `Error: ${error}`,
+   568→                          isStreaming: false,
+   569→                          error,
+   570→                        }
+   571→                      : m
+   572→                  )
+   573→                );
+   574→              } catch {
+   575→                // skip
+   576→              }
+   577→            }
+   578→          }
+   579→        }
+   580→      }
+   581→    } catch (err) {
+   582→      if (err instanceof DOMException && err.name === "AbortError") return;
+   583→      setMessages((prev) =>
+   584→        prev.map((m) =>
+   585→          m.id === assistantId
+   586→            ? {
+   587→                ...m,
+   588→                content: "Connection error. Please try again.",
+   589→                isStreaming: false,
+   590→                error: "Connection failed",
+   591→              }
+   592→            : m
+   593→        )
+   594→      );
+   595→    } finally {
+   596→      setIsLoading(false);
+   597→      abortRef.current = null;
+   598→    }
+   599→  }, [input, isLoading]);
+   600→
+   601→  // Handle keyboard
+   602→  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+   603→    if (e.key === "Enter" && !e.shiftKey) {
+   604→      e.preventDefault();
+   605→      handleSend();
+   606→    }
+   607→  };
+   608→
+   609→  // Clear chat
+   610→  const handleClear = () => {
+   611→    if (isLoading && abortRef.current) {
+   612→      abortRef.current.abort();
+   613→    }
+   614→    setMessages([]);
+   615→    setIsLoading(false);
+   616→  };
+   617→
+   618→  const quickPrompts = [
+   619→    { text: "What's the weather in Tokyo?", icon: <Cloud className="w-3.5 h-3.5" /> },
+   620→    { text: "Calculate 2^10 + sqrt(144)", icon: <Calculator className="w-3.5 h-3.5" /> },
+   621→    { text: "Search for Tool-RAG architecture", icon: <Search className="w-3.5 h-3.5" /> },
+   622→  ];
+   623→
+   624→  return (
+   625→    <div className="h-screen flex flex-col bg-background text-foreground overflow-hidden">
+   626→      {/* ─── Header ─────────────────────────────────────────────── */}
+   627→      <header className="shrink-0 border-b border-border/60 bg-card/80 backdrop-blur-sm z-10">
+   628→        <div className="flex items-center justify-between px-4 py-2.5">
+   629→          <div className="flex items-center gap-3">
+   630→            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center">
+   631→              <Zap className="w-4 h-4 text-white" />
+   632→            </div>
+   633→            <div>
+   634→              <h1 className="text-sm font-semibold leading-tight">Agent Pipeline</h1>
+   635→              <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+   636→                <span>Tool-RAG · Qwen-3B</span>
+   637→                <div className={`w-1.5 h-1.5 rounded-full ${status?.ollamaAvailable ? "bg-emerald-500" : "bg-amber-500"}`} />
+   638→                <span>{status?.ollamaAvailable ? "Live" : "Simulated"}</span>
+   639→              </div>
+   640→            </div>
+   641→          </div>
+   642→          <div className="flex items-center gap-1">
+   643→            {messages.length > 0 && (
+   644→              <TooltipProvider>
+   645→                <Tooltip>
+   646→                  <TooltipTrigger asChild>
+   647→                    <Button
+   648→                      variant="ghost"
+   649→                      size="icon"
+   650→                      className="h-8 w-8 text-muted-foreground hover:text-foreground"
+   651→                      onClick={handleClear}
+   652→                    >
+   653→                      <Trash2 className="w-4 h-4" />
+   654→                    </Button>
+   655→                  </TooltipTrigger>
+   656→                  <TooltipContent>Clear chat</TooltipContent>
+   657→                </Tooltip>
+   658→              </TooltipProvider>
+   659→            )}
+   660→            <TooltipProvider>
+   661→              <Tooltip>
+   662→                <TooltipTrigger asChild>
+   663→                  <Button
+   664→                    variant="ghost"
+   665→                    size="icon"
+   666→                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
+   667→                    onClick={() => setShowSettings(!showSettings)}
+   668→                  >
+   669→                    <Settings className="w-4 h-4" />
+   670→                  </Button>
+   671→                </TooltipTrigger>
+   672→                <TooltipContent>Settings & Info</TooltipContent>
+   673→              </Tooltip>
+   674→            </TooltipProvider>
+   675→          </div>
+   676→        </div>
+   677→      </header>
+   678→
+   679→      {/* ─── Main Area ──────────────────────────────────────────── */}
+   680→      <div className="flex-1 relative overflow-hidden">
+   681→        {/* Chat Messages */}
+   682→        <div className="absolute inset-0">
+   683→          <ScrollArea className="h-full">
+   684→            <div className="max-w-3xl mx-auto px-4 py-6 space-y-6">
+   685→              {/* Empty State */}
+   686→              {messages.length === 0 && (
+   687→                <motion.div
+   688→                  initial={{ opacity: 0, y: 20 }}
+   689→                  animate={{ opacity: 1, y: 0 }}
+   690→                  transition={{ duration: 0.5 }}
+   691→                  className="flex flex-col items-center justify-center min-h-[60vh] text-center"
+   692→                >
+   693→                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center mb-6 shadow-lg">
+   694→                    <Bot className="w-8 h-8 text-white" />
+   695→                  </div>
+   696→                  <h2 className="text-xl font-semibold mb-2">Tool-RAG Agent Pipeline</h2>
+   697→                  <p className="text-sm text-muted-foreground max-w-md mb-8">
+   698→                    Powered by a 4-step state machine architecture designed for small language models.
+   699→                    Each step uses minimal context to keep Qwen-3B sharp.
+   700→                  </p>
+   701→
+   702→                  {/* Pipeline visualization */}
+   703→                  <div className="flex items-center gap-2 mb-8 text-xs text-muted-foreground">
+   704→                    {[
+   705→                      { icon: "🤔", label: "Route" },
+   706→                      { icon: "🛠️", label: "Extract" },
+   707→                      { icon: "⚙️", label: "Execute" },
+   708→                      { icon: "✨", label: "Synthesize" },
+   709→                    ].map((step, i) => (
+   710→                      <React.Fragment key={step.label}>
+   711→                        <div className="flex items-center gap-1.5 bg-muted/50 rounded-full px-3 py-1.5">
+   712→                          <span>{step.icon}</span>
+   713→                          <span>{step.label}</span>
+   714→                        </div>
+   715→                        {i < 3 && <ChevronRight className="w-3 h-3 text-muted-foreground/40" />}
+   716→                      </React.Fragment>
+   717→                    ))}
+   718→                  </div>
+   719→
+   720→                  {/* Quick prompts */}
+   721→                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full max-w-lg">
+   722→                    {quickPrompts.map((qp) => (
+   723→                      <button
+   724→                        key={qp.text}
+   725→                        onClick={() => {
+   726→                          setInput(qp.text);
+   727→                          textareaRef.current?.focus();
+   728→                        }}
+   729→                        className="flex items-center gap-2 text-left text-xs bg-card border border-border/60 rounded-lg px-3 py-2.5 hover:bg-muted/50 hover:border-border transition-all group"
+   730→                      >
+   731→                        <span className="text-muted-foreground group-hover:text-foreground transition-colors">
+   732→                          {qp.icon}
+   733→                        </span>
+   734→                        <span className="text-muted-foreground group-hover:text-foreground transition-colors truncate">
+   735→                          {qp.text}
+   736→                        </span>
+   737→                      </button>
+   738→                    ))}
+   739→                  </div>
+   740→                </motion.div>
+   741→              )}
+   742→
+   743→              {/* Messages */}
+   744→              {messages.map((msg) => (
+   745→                <MessageBubble key={msg.id} message={msg} onCopy={handleCopy} />
+   746→              ))}
+   747→              <div ref={messagesEndRef} />
+   748→            </div>
+   749→          </ScrollArea>
+   750→        </div>
+   751→
+   752→        {/* Settings Panel */}
+   753→        <AnimatePresence>
+   754→          {showSettings && (
+   755→            <SettingsPanel
+   756→              status={status}
+   757→              onClose={() => setShowSettings(false)}
+   758→            />
+   759→          )}
+   760→        </AnimatePresence>
+   761→      </div>
+   762→
+   763→      {/* ─── Input Area ─────────────────────────────────────────── */}
+   764→      <div className="shrink-0 border-t border-border/60 bg-card/80 backdrop-blur-sm">
+   765→        <div className="max-w-3xl mx-auto px-4 py-3">
+   766→          <div className="flex items-end gap-2">
+   767→            <div className="flex-1 relative">
+   768→              <Textarea
+   769→                ref={textareaRef}
+   770→                value={input}
+   771→                onChange={(e) => setInput(e.target.value)}
+   772→                onKeyDown={handleKeyDown}
+   773→                placeholder="Ask about weather, search knowledge, or calculate math..."
+   774→                disabled={isLoading}
+   775→                className="min-h-[44px] max-h-[200px] resize-none rounded-xl border-border/60 bg-background pr-12 text-sm py-3"
+   776→                rows={1}
+   777→              />
+   778→              <Button
+   779→                size="icon"
+   780→                onClick={handleSend}
+   781→                disabled={!input.trim() || isLoading}
+   782→                className="absolute right-2 bottom-1.5 h-8 w-8 rounded-lg"
+   783→              >
+   784→                {isLoading ? (
+   785→                  <Loader2 className="w-4 h-4 animate-spin" />
+   786→                ) : (
+   787→                  <Send className="w-4 h-4" />
+   788→                )}
+   789→              </Button>
+   790→            </div>
+   791→          </div>
+   792→          <p className="text-[11px] text-muted-foreground/60 mt-1.5 text-center">
+   793→            Tool-RAG Architecture · Route → Extract → Execute → Synthesize
+   794→            {status?.simulationMode && (
+   795→              <span className="ml-2 text-amber-500/80">
+   796→                · Simulation Mode
+   797→              </span>
+   798→            )}
+   799→          </p>
+   800→        </div>
+   801→      </div>
+   802→    </div>
+   803→  );
+   804→}

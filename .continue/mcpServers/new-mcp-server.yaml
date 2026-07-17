@@ -1,0 +1,13 @@
+name: Nitrostack Server
+version: 1.0.0
+schema: v1
+mcpServers:
+  - name: Nitrostack Server
+    command: npm
+    args:
+      - --prefix
+      - /home/gin/Downloads/ABDM/Compressed/fol/mcp-server
+      - run
+      - start:prod
+      - --silent
+    env: {}

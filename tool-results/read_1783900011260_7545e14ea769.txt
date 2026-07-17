@@ -1,0 +1,1147 @@
+     1→/**
+     2→ * MCP Tool Definitions — SOTA for Small Models
+     3→ *
+     4→ * 7 deterministic tools designed for 1.5B–8B SLMs:
+     5→ * - Ultra-short descriptions (token economy)
+     6→ * - Clean structured output (easy for small models to synthesize)
+     7→ * - Real functionality (no fakes, no simulation)
+     8→ *
+     9→ * Tools: web_search, fetch_url, get_weather, execute_code,
+    10→ *        calculate_math, read_file, list_directory,
+    11→ *        search_codebase, read_file_chunk, query_pdf, fetch_url_markdown
+    12→ */
+    13→
+    14→import { z } from "zod";
+    15→import * as cheerio from "cheerio";
+    16→import { execFile } from "child_process";
+    17→import { readFile, readdir, stat } from "fs/promises";
+    18→import path from "path";
+    19→import { JSDOM } from "jsdom";
+    20→import { Readability } from "@mozilla/readability";
+    21→import TurndownService from "turndown";
+    22→
+    23→// ─── Types ───────────────────────────────────────────────────────────────────
+    24→
+    25→export interface ToolDef {
+    26→  name: string;
+    27→  description: string;
+    28→  parameters: z.ZodTypeAny;
+    29→  execute: (args: Record<string, unknown>) => Promise<ToolResult>;
+    30→}
+    31→
+    32→export interface ToolResult {
+    33→  ok: boolean;
+    34→  data: unknown;
+    35→  error?: string;
+    36→}
+    37→
+    38→// ─── Shared Helpers ──────────────────────────────────────────────────────────
+    39→
+    40→const SAFE_HTTP = /^https?:\/\/.+/i;
+    41→
+    42→function truncate(str: string, max: number): string {
+    43→  if (str.length <= max) return str;
+    44→  return str.slice(0, max) + `\n... [truncated, ${str.length} chars total]`;
+    45→}
+    46→
+    47→// ─── Tool 1: web_search (DuckDuckGo) ─────────────────────────────────────────
+    48→
+    49→const WebSearchArgs = z.object({
+    50→  query: z
+    51→    .string()
+    52→    .min(1)
+    53→    .max(200)
+    54→    .describe("Search query, e.g. 'latest AI news 2025'"),
+    55→});
+    56→
+    57→async function duckduckgoSearch(query: string) {
+    58→  const SEARCH_URL = "https://html.duckduckgo.com/html/";
+    59→  const formBody = `q=${encodeURIComponent(query)}`;
+    60→
+    61→  const res = await fetch(SEARCH_URL, {
+    62→    method: "POST",
+    63→    headers: {
+    64→      "Content-Type": "application/x-www-form-urlencoded",
+    65→      "User-Agent":
+    66→        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    67→      Accept: "text/html",
+    68→    },
+    69→    body: formBody,
+    70→    signal: AbortSignal.timeout(5000),
+    71→  });
+    72→
+    73→  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    74→
+    75→  const html = await res.text();
+    76→  const $ = cheerio.load(html);
+    77→  const results: Array<{ title: string; url: string; snippet: string }> = [];
+    78→
+    79→  $(".web-result, .result").each((_, el) => {
+    80→    const $el = $(el);
+    81→    const title =
+    82→      $el.find(".result__a").first().text().trim() ||
+    83→      $el.find("a.result__a").first().text().trim();
+    84→    const href = $el.find(".result__a").first().attr("href") || "";
+    85→    // DuckDuckGo redirects through /l/?uddg=ENCODED_URL
+    86→    let url = href;
+    87→    const uddgMatch = href.match(/uddg=([^&]+)/);
+    88→    if (uddgMatch) {
+    89→      try {
+    90→        url = decodeURIComponent(uddgMatch[1]);
+    91→      } catch {
+    92→        /* keep original */
+    93→      }
+    94→    }
+    95→    const snippet = $el.find(".result__snippet").text().trim();
+    96→
+    97→    if (title && url && url.startsWith("http")) {
+    98→      results.push({ title, url, snippet: snippet || "No snippet available" });
+    99→    }
+   100→  });
+   101→
+   102→  return results.slice(0, 8);
+   103→}
+   104→
+   105→const webSearchTool: ToolDef = {
+   106→  name: "web_search",
+   107→  description: "Search the internet for current information",
+   108→  parameters: WebSearchArgs,
+   109→  execute: async (args) => {
+   110→    const { query } = WebSearchArgs.parse(args);
+   111→    try {
+   112→      const results = await duckduckgoSearch(query);
+   113→      if (results.length === 0) {
+   114→        return {
+   115→          ok: true,
+   116→          data: {
+   117→            query,
+   118→            results: [],
+   119→            note: "No results found. Try rephrasing the query.",
+   120→          },
+   121→        };
+   122→      }
+   123→      return { ok: true, data: { query, results } };
+   124→    } catch (err) {
+   125→      return {
+   126→        ok: false,
+   127→        data: null,
+   128→        error: `Search failed: ${err instanceof Error ? err.message : "unknown"}`,
+   129→      };
+   130→    }
+   131→  },
+   132→};
+   133→
+   134→// ─── Tool 2: fetch_url ───────────────────────────────────────────────────────
+   135→
+   136→const FetchUrlArgs = z.object({
+   137→  url: z
+   138→    .string()
+   139→    .min(1)
+   140→    .max(2000)
+   141→    .describe("Full URL starting with http:// or https://"),
+   142→});
+   143→
+   144→const fetchUrlTool: ToolDef = {
+   145→  name: "fetch_url",
+   146→  description: "Read and extract text content from a web page",
+   147→  parameters: FetchUrlArgs,
+   148→  execute: async (args) => {
+   149→    const { url } = FetchUrlArgs.parse(args);
+   150→    if (!SAFE_HTTP.test(url)) {
+   151→      return { ok: false, data: null, error: "URL must start with http:// or https://" };
+   152→    }
+   153→
+   154→    try {
+   155→      const res = await fetch(url, {
+   156→        headers: {
+   157→          "User-Agent":
+   158→            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+   159→          Accept: "text/html,application/xhtml+xml,text/plain",
+   160→        },
+   161→        signal: AbortSignal.timeout(5000),
+   162→      });
+   163→
+   164→      if (!res.ok) {
+   165→        return { ok: false, data: null, error: `HTTP ${res.status} from ${url}` };
+   166→      }
+   167→
+   168→      const contentType = res.headers.get("content-type") || "";
+   169→      let text: string;
+   170→
+   171→      if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
+   172→        const html = await res.text();
+   173→        const $ = cheerio.load(html);
+   174→
+   175→        // Remove noise
+   176→        $("script, style, nav, footer, header, iframe, noscript, .ad, .ads, .sidebar, .menu").remove();
+   177→
+   178→        // Try to get title
+   179→        const title =
+   180→          $("title").first().text().trim() ||
+   181→          $('meta[property="og:title"]').attr("content") ||
+   182→          "";
+   183→
+   184→        // Get main content — prefer article/main, fall back to body
+   185→        const body =
+   186→          $("article").text() ||
+   187→          $("main").text() ||
+   188→          $("body").text() ||
+   189→          "";
+   190→
+   191→        text = body
+   192→          .replace(/\s+/g, " ")
+   193→          .trim();
+   194→
+   195→        return {
+   196→          ok: true,
+   197→          data: {
+   198→            url,
+   199→            title: title || "No title",
+   200→            text: truncate(text, 4000),
+   201→            charCount: text.length,
+   202→          },
+   203→        };
+   204→      } else {
+   205→        // Plain text, JSON, etc.
+   206→        text = await res.text();
+   207→        return {
+   208→          ok: true,
+   209→          data: {
+   210→            url,
+   211→            title: "Non-HTML content",
+   212→            text: truncate(text, 4000),
+   213→            charCount: text.length,
+   214→          },
+   215→        };
+   216→      }
+   217→    } catch (err) {
+   218→      return {
+   219→        ok: false,
+   220→        data: null,
+   221→        error: `Fetch failed: ${err instanceof Error ? err.message : "unknown"}`,
+   222→      };
+   223→    }
+   224→  },
+   225→};
+   226→
+   227→// ─── Tool 3: get_weather (wttr.in — free, no API key) ────────────────────────
+   228→
+   229→const WeatherArgs = z.object({
+   230→  location: z
+   231→    .string()
+   232→    .min(1)
+   233→    .max(100)
+   234→    .describe("City name, e.g. 'Tokyo', 'New York', 'London'"),
+   235→});
+   236→
+   237→const weatherTool: ToolDef = {
+   238→  name: "get_weather",
+   239→  description: "Get real-time weather for any location",
+   240→  parameters: WeatherArgs,
+   241→  execute: async (args) => {
+   242→    const { location } = WeatherArgs.parse(args);
+   243→
+   244→    // Defensive guard: reject non-city strings like "today", "now"
+   245→    const bogusWords = ["today", "now", "tomorrow", "right now", "currently", "here"];
+   246→    const locLower = location.toLowerCase().trim();
+   247→    if (bogusWords.includes(locLower)) {
+   248→      return {
+   249→        ok: false,
+   250→        data: null,
+   251→        error: `No location specified — "${location}" is not a city. Provide a city name like "Tokyo" or "New York".`,
+   252→      };
+   253→    }
+   254→
+   255→    try {
+   256→      const res = await fetch(
+   257→        `https://wttr.in/${encodeURIComponent(location)}?format=j1`,
+   258→        {
+   259→          headers: { "User-Agent": "curl/7.88" },
+   260→          signal: AbortSignal.timeout(5000),
+   261→        }
+   262→      );
+   263→      if (!res.ok) throw new Error(`wttr.in returned ${res.status}`);
+   264→      const data = await res.json();
+   265→      const cur = data.current_condition?.[0];
+   266→      if (!cur) throw new Error("No current condition in response");
+   267→
+   268→      return {
+   269→        ok: true,
+   270→        data: {
+   271→          location,
+   272→          temperature_C: cur.temp_C,
+   273→          temperature_F: cur.temp_F,
+   274→          feels_like_C: cur.FeelsLikeC,
+   275→          humidity: cur.humidity,
+   276→          weather: cur.weatherDesc?.[0]?.value || "Unknown",
+   277→          wind_speed_kmh: cur.windspeedKmph,
+   278→          wind_direction: cur.winddir16Point,
+   279→          visibility_km: cur.visibility,
+   280→          pressure_mb: cur.pressure,
+   281→          cloudcover: cur.cloudcover,
+   282→          uv_index: cur.uvIndex,
+   283→          observation_time: cur.observation_time,
+   284→        },
+   285→      };
+   286→    } catch (err) {
+   287→      return {
+   288→        ok: false,
+   289→        data: null,
+   290→        error: `Weather failed: ${err instanceof Error ? err.message : "unknown"}`,
+   291→      };
+   292→    }
+   293→  },
+   294→};
+   295→
+   296→// ─── Tool 4: execute_code (Python / JavaScript) ──────────────────────────────
+   297→
+   298→const ExecuteCodeArgs = z.object({
+   299→  code: z
+   300→    .string()
+   301→    .min(1)
+   302→    .max(3000)
+   303→    .describe("Code to execute"),
+   304→  language: z
+   305→    .enum(["python", "javascript"])
+   306→    .default("python")
+   307→    .describe("Programming language: 'python' or 'javascript'"),
+   308→});
+   309→
+   310→const executeCodeTool: ToolDef = {
+   311→  name: "execute_code",
+   312→  description: "Run Python or JavaScript code and get the output",
+   313→  parameters: ExecuteCodeArgs,
+   314→  execute: async (args) => {
+   315→    const { code, language } = ExecuteCodeArgs.parse(args);
+   316→    const cmd = language === "python" ? "python3" : "node";
+   317→    const flag = language === "python" ? "-c" : "-e";
+   318→
+   319→    try {
+   320→      const result = await new Promise<{
+   321→        stdout: string;
+   322→        stderr: string;
+   323→        exitCode: number;
+   324→      }>((resolve, reject) => {
+   325→        const proc = execFile(
+   326→          cmd,
+   327→          [flag, code],
+   328→          { timeout: 15000, maxBuffer: 1024 * 1024 }, // 1MB buffer
+   329→          (error, stdout, stderr) => {
+   330→            if (error && (error as NodeJS.ErrnoException & { killed?: boolean }).killed) {
+   331→              reject(new Error("Execution timed out (15s limit)"));
+   332→            } else {
+   333→              resolve({
+   334→                stdout: (stdout || "").trim(),
+   335→                stderr: (stderr || "").trim(),
+   336→                exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+   337→              });
+   338→            }
+   339→          }
+   340→        );
+   341→        // Prevent stdin from hanging
+   342→        proc.stdin?.end();
+   343→      });
+   344→
+   345→      const output = result.stdout || result.stderr || "(no output)";
+   346→      const success = result.exitCode === 0;
+   347→
+   348→      return {
+   349→        ok: success,
+   350→        data: {
+   351→          language,
+   352→          exitCode: result.exitCode,
+   353→          output: truncate(output, 3000),
+   354→          ...(result.stderr && result.exitCode !== 0
+   355→            ? { errors: truncate(result.stderr, 1000) }
+   356→            : {}),
+   357→        },
+   358→      };
+   359→    } catch (err) {
+   360→      return {
+   361→        ok: false,
+   362→        data: null,
+   363→        error: `Code execution failed: ${err instanceof Error ? err.message : "unknown"}`,
+   364→      };
+   365→    }
+   366→  },
+   367→};
+   368→
+   369→// ─── Tool 5: calculate_math ──────────────────────────────────────────────────
+   370→
+   371→const MathArgs = z.object({
+   372→  expression: z
+   373→    .string()
+   374→    .min(1)
+   375→    .max(500)
+   376→    .describe("Math expression, e.g. '2^10 + sqrt(144)' or 'sin(pi/4)'"),
+   377→});
+   378→
+   379→const mathTool: ToolDef = {
+   380→  name: "calculate_math",
+   381→  description: "Evaluate a mathematical expression precisely",
+   382→  parameters: MathArgs,
+   383→  execute: async (args) => {
+   384→    const { expression } = MathArgs.parse(args);
+   385→    // Build safe expression
+   386→    let safe = expression
+   387→      .replace(/sqrt\(/g, "Math.sqrt(")
+   388→      .replace(/cbrt\(/g, "Math.cbrt(")
+   389→      .replace(/sin\(/g, "Math.sin(")
+   390→      .replace(/cos\(/g, "Math.cos(")
+   391→      .replace(/tan\(/g, "Math.tan(")
+   392→      .replace(/log\(/g, "Math.log(")
+   393→      .replace(/log2\(/g, "Math.log2(")
+   394→      .replace(/log10\(/g, "Math.log10(")
+   395→      .replace(/abs\(/g, "Math.abs(")
+   396→      .replace(/pow\(/g, "Math.pow(")
+   397→      .replace(/floor\(/g, "Math.floor(")
+   398→      .replace(/ceil\(/g, "Math.ceil(")
+   399→      .replace(/round\(/g, "Math.round(")
+   400→      .replace(/pi/gi, "Math.PI")
+   401→      .replace(/\be\b/g, "Math.E")
+   402→      .replace(/\^/g, "**")
+   403→      .replace(/%/g, "/100");
+   404→
+   405→    // Allow only safe characters: digits, operators, parens, dots, commas, Math.xxx
+   406→    if (/[^0-9+\-*/().,Math sQLcrtpigo2E\n]/.test(safe)) {
+   407→      return { ok: false, data: null, error: "Disallowed characters in expression" };
+   408→    }
+   409→
+   410→    try {
+   411→      const result = new Function(`"use strict"; return (${safe})`)();
+   412→      return {
+   413→        ok: true,
+   414→        data: {
+   415→          expression,
+   416→          result:
+   417→            typeof result === "number"
+   418→              ? parseFloat(result.toPrecision(12))
+   419→              : String(result),
+   420→        },
+   421→      };
+   422→    } catch (err) {
+   423→      return {
+   424→        ok: false,
+   425→        data: null,
+   426→        error: `Math error: ${err instanceof Error ? err.message : "unknown"}`,
+   427→      };
+   428→    }
+   429→  },
+   430→};
+   431→
+   432→// ─── Tool 6: read_file ───────────────────────────────────────────────────────
+   433→
+   434→const PROJECT_ROOT = process.cwd();
+   435→
+   436→const ReadFileArgs = z.object({
+   437→  path: z
+   438→    .string()
+   439→    .min(1)
+   440→    .max(500)
+   441→    .describe("File path relative to project root, e.g. 'src/app/page.tsx'"),
+   442→});
+   443→
+   444→const readFileTool: ToolDef = {
+   445→  name: "read_file",
+   446→  description: "Read a file from the local project directory",
+   447→  parameters: ReadFileArgs,
+   448→  execute: async (args) => {
+   449→    const { path: filePath } = ReadFileArgs.parse(args);
+   450→
+   451→    // Security: block path traversal
+   452→    const resolved = path.resolve(PROJECT_ROOT, filePath);
+   453→    if (!resolved.startsWith(PROJECT_ROOT)) {
+   454→      return { ok: false, data: null, error: "Path traversal blocked" };
+   455→    }
+   456→
+   457→    try {
+   458→      const s = await stat(resolved);
+   459→      if (!s.isFile()) {
+   460→        return { ok: false, data: null, error: "Not a file" };
+   461→      }
+   462→      // Block binary files by extension
+   463→      const ext = path.extname(resolved).toLowerCase();
+   464→      const BLOCKED = [
+   465→        ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp",
+   466→        ".woff", ".woff2", ".ttf", ".eot", ".otf",
+   467→        ".zip", ".gz", ".tar", ".7z", ".rar",
+   468→        ".exe", ".dll", ".so", ".dylib",
+   469→        ".mp4", ".mp3", ".wav", ".avi", ".mov",
+   470→        ".node", ".wasm", ".bin",
+   471→      ];
+   472→      if (BLOCKED.includes(ext)) {
+   473→        return { ok: false, data: null, error: `Binary file (${ext}) not readable` };
+   474→      }
+   475→
+   476→      const content = await readFile(resolved, "utf-8");
+   477→      const lines = content.split("\n");
+   478→      const lineCount = lines.length;
+   479→
+   480→      return {
+   481→        ok: true,
+   482→        data: {
+   483→          path: filePath,
+   484→          lineCount,
+   485→          size: content.length,
+   486→          content: truncate(content, 8000),
+   487→        },
+   488→      };
+   489→    } catch (err) {
+   490→      return {
+   491→        ok: false,
+   492→        data: null,
+   493→        error: `Read failed: ${err instanceof Error ? err.message : "unknown"}`,
+   494→      };
+   495→    }
+   496→  },
+   497→};
+   498→
+   499→// ─── Tool 7: list_directory ──────────────────────────────────────────────────
+   500→
+   501→const ListDirArgs = z.object({
+   502→  path: z
+   503→    .string()
+   504→    .max(500)
+   505→    .default(".")
+   506→    .describe("Directory path relative to project root, e.g. 'src/lib'"),
+   507→});
+   508→
+   509→const listDirTool: ToolDef = {
+   510→  name: "list_directory",
+   511→  description: "List files and folders in a project directory",
+   512→  parameters: ListDirArgs,
+   513→  execute: async (args) => {
+   514→    const { path: dirPath } = ListDirArgs.parse(args);
+   515→
+   516→    // Security: block path traversal
+   517→    const resolved = path.resolve(PROJECT_ROOT, dirPath);
+   518→    if (!resolved.startsWith(PROJECT_ROOT)) {
+   519→      return { ok: false, data: null, error: "Path traversal blocked" };
+   520→    }
+   521→
+   522→    try {
+   523→      const entries = await readdir(resolved);
+   524→      const items = await Promise.all(
+   525→        entries.slice(0, 100).map(async (name) => {
+   526→          try {
+   527→            const s = await stat(path.join(resolved, name));
+   528→            return {
+   529→              name,
+   530→              type: s.isDirectory() ? "dir" : "file",
+   531→              size: s.isFile() ? s.size : undefined,
+   532→            };
+   533→          } catch {
+   534→            return { name, type: "unknown" };
+   535→          }
+   536→        })
+   537→      );
+   538→
+   539→      return {
+   540→        ok: true,
+   541→        data: {
+   542→          path: dirPath,
+   543→          items: items.sort((a, b) => {
+   544→            // Dirs first, then alphabetical
+   545→            if (a.type === "dir" && b.type !== "dir") return -1;
+   546→            if (a.type !== "dir" && b.type === "dir") return 1;
+   547→            return a.name.localeCompare(b.name);
+   548→          }),
+   549→        },
+   550→      };
+   551→    } catch (err) {
+   552→      return {
+   553→        ok: false,
+   554→        data: null,
+   555→        error: `List failed: ${err instanceof Error ? err.message : "unknown"}`,
+   556→      };
+   557→    }
+   558→  },
+   559→};
+   560→
+   561→// ─── Embedding Cache (lazy-loaded for query_pdf) ─────────────────────────────
+   562→// all-MiniLM-L6-v2 is ~80MB, first load downloads the model.
+   563→// Subsequent calls reuse the cached pipeline. Falls back to keyword
+   564→// search if the model fails to load (OOM, network, etc.).
+   565→
+   566→let _embedPipeline: unknown = null;
+   567→let _embedLoading: Promise<unknown> | null = null;
+   568→const EMBED_FAILED = Symbol("EMBED_FAILED");
+   569→
+   570→async function getEmbedPipeline() {
+   571→  if (_embedPipeline === EMBED_FAILED) return null;
+   572→  if (_embedPipeline) return _embedPipeline as ReturnType<
+   573→    Awaited<typeof import("@xenova/transformers")>["pipeline"]
+   574→  >;
+   575→  if (!_embedLoading) {
+   576→    _embedLoading = (async () => {
+   577→      try {
+   578→        const { pipeline, env } = await import("@xenova/transformers");
+   579→        env.allowLocalModels = false;
+   580→        _embedPipeline = await pipeline(
+   581→          "feature-extraction",
+   582→          "Xenova/all-MiniLM-L6-v2"
+   583→        );
+   584→        console.log("[TOOLS] Embedding model loaded (all-MiniLM-L6-v2)");
+   585→      } catch (err) {
+   586→        console.error("[TOOLS] Failed to load embedding model:", err);
+   587→        _embedPipeline = EMBED_FAILED;
+   588→      }
+   589→      return _embedPipeline;
+   590→    })();
+   591→  }
+   592→  return _embedLoading;
+   593→}
+   594→
+   595→function cosineSimilarity(a: number[], b: number[]): number {
+   596→  let dot = 0,
+   597→    normA = 0,
+   598→    normB = 0;
+   599→  const len = Math.min(a.length, b.length);
+   600→  for (let i = 0; i < len; i++) {
+   601→    dot += a[i] * b[i];
+   602→    normA += a[i] * a[i];
+   603→    normB += b[i] * b[i];
+   604→  }
+   605→  return dot / (Math.sqrt(normA) * Math.sqrt(normB) + 1e-8);
+   606→}
+   607→
+   608→function chunkText(
+   609→  text: string,
+   610→  chunkSize = 500,
+   611→  overlap = 50
+   612→): string[] {
+   613→  const chunks: string[] = [];
+   614→  let start = 0;
+   615→  while (start < text.length) {
+   616→    let end = Math.min(start + chunkSize, text.length);
+   617→    if (end < text.length) {
+   618→      const lastPeriod = text.lastIndexOf(".", end);
+   619→      const lastNewline = text.lastIndexOf("\n", end);
+   620→      const breakPoint = Math.max(lastPeriod, lastNewline);
+   621→      if (breakPoint > start + chunkSize * 0.5) end = breakPoint + 1;
+   622→    }
+   623→    chunks.push(text.slice(start, end).trim());
+   624→    start = end - overlap;
+   625→    if (start >= text.length - overlap) break;
+   626→  }
+   627→  return chunks.filter((c) => c.length > 50);
+   628→}
+   629→
+   630→// ─── Tool 8: search_codebase (ripgrep) ──────────────────────────────────────
+   631→// Read-only. No mediation needed.
+   632→
+   633→const SearchCodebaseArgs = z.object({
+   634→  pattern: z
+   635→    .string()
+   636→    .min(1)
+   637→    .max(200)
+   638→    .describe("Search pattern (regex supported), e.g. 'function handleAuth'"),
+   639→  directory: z
+   640→    .string()
+   641→    .max(500)
+   642→    .default(".")
+   643→    .describe("Directory to search, relative to project root (default '.')"),
+   644→});
+   645→
+   646→const searchCodebaseTool: ToolDef = {
+   647→  name: "search_codebase",
+   648→  description: "Search codebase for keywords using ripgrep (top 15 results)",
+   649→  parameters: SearchCodebaseArgs,
+   650→  execute: async (args) => {
+   651→    const { pattern, directory } = SearchCodebaseArgs.parse(args);
+   652→    const resolved = path.resolve(PROJECT_ROOT, directory);
+   653→    if (!resolved.startsWith(PROJECT_ROOT)) {
+   654→      return { ok: false, data: null, error: "Path traversal blocked" };
+   655→    }
+   656→
+   657→    try {
+   658→      const results = await new Promise<
+   659→        Array<{ file: string; line: number; content: string }>
+   660→      >((resolve, reject) => {
+   661→        const proc = execFile(
+   662→          "rg",
+   663→          [
+   664→            "--max-count", "1",
+   665→            "-n",
+   666→            "--no-heading",
+   667→            "-g", "!node_modules",
+   668→            "-g", "!.next",
+   669→            "-g", "!.git",
+   670→            "-g", "!dist",
+   671→            "-g", "!*.min.js",
+   672→            "-g", "!*.min.css",
+   673→            "-g", "!*.lock",
+   674→            "-g", "!package-lock.json",
+   675→            pattern,
+   676→            resolved,
+   677→          ],
+   678→          { timeout: 5000, maxBuffer: 1024 * 512 },
+   679→          (error, stdout) => {
+   680→            if (error) {
+   681→              const code = (error as NodeJS.ErrnoException & { killed?: boolean }).code as string | number | undefined;
+   682→              if (code === 1 || code === 2 || code === "1" || code === "2") {
+   683→                resolve([]); // No matches or bad regex
+   684→                return;
+   685→              }
+   686→              reject(error);
+   687→              return;
+   688→            }
+   689→            const lines = (stdout || "").trim().split("\n").filter(Boolean);
+   690→            const parsed = lines.slice(0, 15).map((line) => {
+   691→              const colonIdx = line.indexOf(":");
+   692→              const rest = line.slice(colonIdx + 1);
+   693→              const secondColon = rest.indexOf(":");
+   694→              const file = line.slice(resolved.length + 1, colonIdx);
+   695→              const lineNum = parseInt(rest.slice(0, secondColon), 10);
+   696→              const content = rest.slice(secondColon + 1).trim();
+   697→              return {
+   698→                file,
+   699→                line: lineNum,
+   700→                content: content.slice(0, 120),
+   701→              };
+   702→            });
+   703→            resolve(parsed);
+   704→          }
+   705→        );
+   706→        proc.stdin?.end();
+   707→      });
+   708→
+   709→      return {
+   710→        ok: true,
+   711→        data: {
+   712→          pattern,
+   713→          directory,
+   714→          results,
+   715→          count: results.length,
+   716→          note:
+   717→            results.length === 0
+   718→              ? "No matches found. Try a different pattern."
+   719→              : undefined,
+   720→        },
+   721→      };
+   722→    } catch (err) {
+   723→      return {
+   724→        ok: false,
+   725→        data: null,
+   726→        error: `Codebase search failed: ${err instanceof Error ? err.message : "unknown"}`,
+   727→      };
+   728→    }
+   729→  },
+   730→};
+   731→
+   732→// ─── Tool 9: read_file_chunk ────────────────────────────────────────────────
+   733→// Read-only. REQUIRES start_line and end_line — refuses full file reads.
+   734→// This is critical for context window protection on small models.
+   735→
+   736→const ReadFileChunkArgs = z.object({
+   737→  path: z
+   738→    .string()
+   739→    .min(1)
+   740→    .max(500)
+   741→    .describe("File path relative to project root, e.g. 'src/lib/tools.ts'"),
+   742→  start_line: z
+   743→    .number()
+   744→    .int()
+   745→    .min(1)
+   746→    .describe("Starting line number (1-indexed), e.g. 45"),
+   747→  end_line: z
+   748→    .number()
+   749→    .int()
+   750→    .min(1)
+   751→    .describe("Ending line number (1-indexed), e.g. 80"),
+   752→});
+   753→
+   754→const readFileChunkTool: ToolDef = {
+   755→  name: "read_file_chunk",
+   756→  description: "Read a specific line range from a file (needs start/end lines)",
+   757→  parameters: ReadFileChunkArgs,
+   758→  execute: async (args) => {
+   759→    const { path: filePath, start_line, end_line } =
+   760→      ReadFileChunkArgs.parse(args);
+   761→
+   762→    // Enforce max 100-line window to protect context
+   763→    const MAX_CHUNK = 100;
+   764→    let effectiveEnd = end_line;
+   765→    if (effectiveEnd - start_line > MAX_CHUNK) {
+   766→      effectiveEnd = start_line + MAX_CHUNK;
+   767→    }
+   768→
+   769→    const resolved = path.resolve(PROJECT_ROOT, filePath);
+   770→    if (!resolved.startsWith(PROJECT_ROOT)) {
+   771→      return { ok: false, data: null, error: "Path traversal blocked" };
+   772→    }
+   773→
+   774→    try {
+   775→      const s = await stat(resolved);
+   776→      if (!s.isFile()) {
+   777→        return { ok: false, data: null, error: "Not a file" };
+   778→      }
+   779→
+   780→      const ext = path.extname(resolved).toLowerCase();
+   781→      const BLOCKED = [
+   782→        ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp",
+   783→        ".woff", ".woff2", ".ttf", ".eot", ".otf",
+   784→        ".zip", ".gz", ".tar", ".7z", ".rar",
+   785→        ".exe", ".dll", ".so", ".dylib",
+   786→        ".mp4", ".mp3", ".wav", ".avi", ".mov",
+   787→        ".node", ".wasm", ".bin", ".pdf",
+   788→      ];
+   789→      if (BLOCKED.includes(ext)) {
+   790→        return {
+   791→          ok: false,
+   792→          data: null,
+   793→          error: `Binary file (${ext}) not readable as text chunk`,
+   794→        };
+   795→      }
+   796→
+   797→      const content = await readFile(resolved, "utf-8");
+   798→      const lines = content.split("\n");
+   799→      const totalLines = lines.length;
+   800→      const chunk = lines.slice(start_line - 1, effectiveEnd).join("\n");
+   801→
+   802→      return {
+   803→        ok: true,
+   804→        data: {
+   805→          path: filePath,
+   806→          start_line,
+   807→          end_line: Math.min(effectiveEnd, totalLines),
+   808→          total_lines: totalLines,
+   809→          lines_returned: chunk.split("\n").length,
+   810→          content: truncate(chunk, 4000),
+   811→        },
+   812→      };
+   813→    } catch (err) {
+   814→      return {
+   815→        ok: false,
+   816→        data: null,
+   817→        error: `Chunk read failed: ${err instanceof Error ? err.message : "unknown"}`,
+   818→      };
+   819→    }
+   820→  },
+   821→};
+   822→
+   823→// ─── Tool 10: query_pdf (CPU-bound RAG) ─────────────────────────────────────
+   824→// Read-only. Uses pdf-parse for extraction, @xenova/transformers for
+   825→// all-MiniLM-L6-v2 embeddings on CPU. Falls back to keyword search
+   826→// if the model fails to load.
+   827→
+   828→const QueryPdfArgs = z.object({
+   829→  path: z
+   830→    .string()
+   831→    .min(1)
+   832→    .max(500)
+   833→    .describe("Path to the PDF file, e.g. 'docs/textbook.pdf'"),
+   834→  query: z
+   835→    .string()
+   836→    .min(1)
+   837→    .max(300)
+   838→    .describe("Natural language question about the PDF content"),
+   839→});
+   840→
+   841→const queryPdfTool: ToolDef = {
+   842→  name: "query_pdf",
+   843→  description: "Search a PDF file for relevant content (returns top 3 matches)",
+   844→  parameters: QueryPdfArgs,
+   845→  execute: async (args) => {
+   846→    const { path: filePath, query } = QueryPdfArgs.parse(args);
+   847→    const resolved = path.resolve(PROJECT_ROOT, filePath);
+   848→    if (!resolved.startsWith(PROJECT_ROOT)) {
+   849→      return { ok: false, data: null, error: "Path traversal blocked" };
+   850→    }
+   851→
+   852→    try {
+   853→      // Step 1: Extract text from PDF
+   854→      const buffer = await readFile(resolved);
+   855→      const pdfParseMod = await import("pdf-parse");
+   856→      // pdf-parse exports vary between CJS/ESM — handle both shapes
+   857→      const pdfParse: (buf: Buffer) => Promise<{ text: string; numpages?: number }> =
+   858→        (pdfParseMod as unknown as Record<string, unknown>).default && typeof (pdfParseMod as unknown as Record<string, unknown>).default === "function"
+   859→          ? (pdfParseMod as unknown as Record<string, unknown>).default as (buf: Buffer) => Promise<{ text: string }>
+   860→          : (pdfParseMod as unknown as (buf: Buffer) => Promise<{ text: string }>);
+   861→      const pdfData = await pdfParse(buffer as unknown as Buffer);
+   862→      const fullText = pdfData.text;
+   863→      if (!fullText || fullText.trim().length < 50) {
+   864→        return {
+   865→          ok: false,
+   866→          data: null,
+   867→          error:
+   868→            "PDF contains no extractable text (may be image-based or encrypted)",
+   869→        };
+   870→      }
+   871→
+   872→      // Step 2: Chunk text (500 chars, 50 overlap)
+   873→      const chunks = chunkText(fullText);
+   874→      if (chunks.length === 0) {
+   875→        return { ok: false, data: null, error: "PDF text could not be chunked" };
+   876→      }
+   877→
+   878→      // Step 3: Try semantic search with embeddings
+   879→      const model = await getEmbedPipeline();
+   880→      if (model) {
+   881→        try {
+   882→          const modelFn = model as (text: string, opts: Record<string, unknown>) => Promise<{ data: Float32Array | number[] }>;
+   883→          const queryOutput = await modelFn(query, {
+   884→            pooling: "mean",
+   885→            normalize: true,
+   886→          });
+   887→          const queryVec = Array.from(
+   888→            (queryOutput.data as Float32Array) || []
+   889→          );
+   890→
+   891→          const scored = await Promise.all(
+   892→            chunks.map(async (chunk, i) => {
+   893→              const chunkOutput = await modelFn(chunk, {
+   894→                pooling: "mean",
+   895→                normalize: true,
+   896→              });
+   897→              const chunkVec = Array.from(
+   898→                (chunkOutput.data as Float32Array) || []
+   899→              );
+   900→              const score = cosineSimilarity(queryVec, chunkVec);
+   901→              return { index: i, chunk, score };
+   902→            })
+   903→          );
+   904→
+   905→          scored.sort((a, b) => b.score - a.score);
+   906→          const top3 = scored.slice(0, 3);
+   907→
+   908→          return {
+   909→            ok: true,
+   910→            data: {
+   911→              query,
+   912→              pdf: filePath,
+   913→              total_chunks: chunks.length,
+   914→              method: "semantic (all-MiniLM-L6-v2)",
+   915→              results: top3.map((r, i) => ({
+   916→                rank: i + 1,
+   917→                relevance: parseFloat(r.score.toFixed(4)),
+   918→                text: truncate(r.chunk, 800),
+   919→              })),
+   920→            },
+   921→          };
+   922→        } catch (embedErr) {
+   923→          console.error(
+   924→            "[TOOLS] Embedding inference failed, falling back to keywords:",
+   925→            embedErr
+   926→          );
+   927→          // Fall through to keyword search
+   928→        }
+   929→      }
+   930→
+   931→      // Fallback: keyword-based search
+   932→      console.log("[TOOLS] Using keyword fallback for PDF search");
+   933→      const queryWords = query
+   934→        .toLowerCase()
+   935→        .split(/\s+/)
+   936→        .filter((w) => w.length > 2);
+   937→      const scored = chunks
+   938→        .map((chunk, i) => {
+   939→          const lower = chunk.toLowerCase();
+   940→          let score = 0;
+   941→          for (const word of queryWords) {
+   942→            const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+   943→            const regex = new RegExp(escaped, "gi");
+   944→            const matches = lower.match(regex);
+   945→            score += matches?.length || 0;
+   946→          }
+   947→          return { index: i, chunk, score };
+   948→        })
+   949→        .sort((a, b) => b.score - a.score);
+   950→
+   951→      const top3 = scored.slice(0, 3);
+   952→      return {
+   953→        ok: true,
+   954→        data: {
+   955→          query,
+   956→          pdf: filePath,
+   957→          total_chunks: chunks.length,
+   958→          method: "keyword (embedding model unavailable)",
+   959→          results: top3.map((r, i) => ({
+   960→            rank: i + 1,
+   961→            relevance: r.score,
+   962→            text: truncate(r.chunk, 800),
+   963→          })),
+   964→        },
+   965→      };
+   966→    } catch (err) {
+   967→      return {
+   968→        ok: false,
+   969→        data: null,
+   970→        error: `PDF query failed: ${err instanceof Error ? err.message : "unknown"}`,
+   971→      };
+   972→    }
+   973→  },
+   974→};
+   975→
+   976→// ─── Tool 11: fetch_url_markdown (readability + turndown) ───────────────────
+   977→// Read-only. Strips all navbars, footers, scripts, CSS using
+   978→// @mozilla/readability, converts to clean Markdown via turndown.
+   979→// Truncated to 3000 chars to protect small model context windows.
+   980→
+   981→const FetchMarkdownArgs = z.object({
+   982→  url: z
+   983→    .string()
+   984→    .min(1)
+   985→    .max(2000)
+   986→    .describe("Full URL starting with http:// or https://"),
+   987→});
+   988→
+   989→const fetchMarkdownTool: ToolDef = {
+   990→  name: "fetch_url_markdown",
+   991→  description: "Extract clean markdown from a web page (strips nav/CSS/scripts)",
+   992→  parameters: FetchMarkdownArgs,
+   993→  execute: async (args) => {
+   994→    const { url } = FetchMarkdownArgs.parse(args);
+   995→    if (!SAFE_HTTP.test(url)) {
+   996→      return {
+   997→        ok: false,
+   998→        data: null,
+   999→        error: "URL must start with http:// or https://",
+  1000→      };
+  1001→    }
+  1002→
+  1003→    try {
+  1004→      const res = await fetch(url, {
+  1005→        headers: {
+  1006→          "User-Agent":
+  1007→            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+  1008→          Accept: "text/html,application/xhtml+xml",
+  1009→        },
+  1010→        signal: AbortSignal.timeout(5000),
+  1011→      });
+  1012→
+  1013→      if (!res.ok) {
+  1014→        return { ok: false, data: null, error: `HTTP ${res.status} from ${url}` };
+  1015→      }
+  1016→
+  1017→      const html = await res.text();
+  1018→
+  1019→      // JSDOM + Readability to strip noise
+  1020→      const dom = new JSDOM(html, { url });
+  1021→      const reader = new Readability(dom.window.document);
+  1022→      const article = reader.parse();
+  1023→
+  1024→      if (!article || !article.content) {
+  1025→        return {
+  1026→          ok: false,
+  1027→          data: null,
+  1028→          error:
+  1029→            "Could not extract readable content. The page may be JS-rendered or blocked.",
+  1030→        };
+  1031→      }
+  1032→
+  1033→      // Convert clean DOM to Markdown
+  1034→      const turndown = new TurndownService({
+  1035→        headingStyle: "atx",
+  1036→        codeBlockStyle: "fenced",
+  1037→        bulletListMarker: "-",
+  1038→      });
+  1039→      const markdown = turndown.turndown(article.content);
+  1040→
+  1041→      // Aggressive truncation for SLM context windows
+  1042→      const truncated = markdown.slice(0, 3000);
+  1043→
+  1044→      return {
+  1045→        ok: true,
+  1046→        data: {
+  1047→          url,
+  1048→          title: article.title || "No title",
+  1049→          excerpt: article.excerpt || "",
+  1050→          markdown: truncated,
+  1051→          charCount: markdown.length,
+  1052→          truncated: markdown.length > 3000,
+  1053→        },
+  1054→      };
+  1055→    } catch (err) {
+  1056→      return {
+  1057→        ok: false,
+  1058→        data: null,
+  1059→        error: `Markdown fetch failed: ${err instanceof Error ? err.message : "unknown"}`,
+  1060→      };
+  1061→    }
+  1062→  },
+  1063→};
+  1064→
+  1065→// ─── Registry ────────────────────────────────────────────────────────────────
+  1066→
+  1067→export const tools: Record<string, ToolDef> = {
+  1068→  web_search: webSearchTool,
+  1069→  fetch_url: fetchUrlTool,
+  1070→  get_weather: weatherTool,
+  1071→  execute_code: executeCodeTool,
+  1072→  calculate_math: mathTool,
+  1073→  read_file: readFileTool,
+  1074→  list_directory: listDirTool,
+  1075→  search_codebase: searchCodebaseTool,
+  1076→  read_file_chunk: readFileChunkTool,
+  1077→  query_pdf: queryPdfTool,
+  1078→  fetch_url_markdown: fetchMarkdownTool,
+  1079→};
+  1080→
+  1081→export const toolNames = Object.keys(tools);
+  1082→
+  1083→/** Ultra-compact list for routing prompt — 1 line per tool */
+  1084→export function getToolListForRouting(): string {
+  1085→  return Object.values(tools)
+  1086→    .map((t) => `- ${t.name}: ${t.description}`)
+  1087→    .join("\n");
+  1088→}
+  1089→
+  1090→/**
+  1091→ * Full schema JSON for one tool (JIT injection into extraction prompt).
+  1092→ * Designed for small models — minimal tokens, clear field names.
+  1093→ */
+  1094→export function getToolSchemaJSON(name: string): string {
+  1095→  const tool = tools[name];
+  1096→  if (!tool) return JSON.stringify({ error: "Unknown tool" });
+  1097→  const shape = (tool.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>)
+  1098→    .shape;
+  1099→  const fields: Record<string, string> = {};
+  1100→  const defaults: Record<string, string> = {};
+  1101→  for (const [key, val] of Object.entries(shape)) {
+  1102→    fields[key] =
+  1103→      (val as z.ZodString).description || "string";
+  1104→    // Check for ZodDefault wrapper
+  1105→    if (val instanceof z.ZodDefault) {
+  1106→      const inner = (val as z.ZodDefault<z.ZodTypeAny>)._def.defaultValue;
+  1107→      if (inner !== undefined) {
+  1108→        defaults[key] = String(inner);
+  1109→      }
+  1110→    }
+  1111→  }
+  1112→  // CRITICAL: Do NOT include the tool name or a "parameters" wrapper key.
+  1113→  // SLMs under 8B will mirror the schema structure verbatim.
+  1114→  // If they see {"tool":"x","parameters":{...}}, they output exactly that
+  1115→  // instead of just the flat args {"query":"..."}. This caused the #1
+  1116→  // execution bug where Zod received {"tool":"web_search","parameters":{...}}
+  1117→  // instead of {"query":"..."}.
+  1118→  //
+  1119→  // Output ONLY the flat field map + required list. The pipeline already
+  1120→  // tells the model which tool was selected. It only needs the args schema.
+  1121→
+  1122→  const requiredKeys = Object.keys(fields).filter((k) => !(k in defaults));
+  1123→  const result: Record<string, unknown> = { ...fields };
+  1124→  if (requiredKeys.length > 0) result.required = requiredKeys;
+  1125→  if (Object.keys(defaults).length > 0) result.defaults = defaults;
+  1126→
+  1127→  return JSON.stringify(result, null, 2);
+  1128→}
+  1129→
+  1130→/** Validate args with Zod then execute */
+  1131→export async function runTool(
+  1132→  name: string,
+  1133→  args: Record<string, unknown>
+  1134→): Promise<ToolResult> {
+  1135→  const tool = tools[name];
+  1136→  if (!tool)
+  1137→    return { ok: false, data: null, error: `Unknown tool: ${name}` };
+  1138→  const parsed = tool.parameters.safeParse(args);
+  1139→  if (!parsed.success) {
+  1140→    return {
+  1141→      ok: false,
+  1142→      data: null,
+  1143→      error: `Validation: ${parsed.error.issues.map((i) => i.message).join(", ")}`,
+  1144→    };
+  1145→  }
+  1146→  return tool.execute(parsed.data as Record<string, unknown>);
+  1147→}

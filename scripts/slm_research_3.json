@@ -1,0 +1,74 @@
+[
+  {
+    "url": "https://ollama.com/blog",
+    "name": "Blog · Ollama",
+    "snippet": "ollama launch is a new command which sets up and runs coding tools like Claude Code, OpenCode, and Codex with local or cloud models. No ...",
+    "host_name": "ollama.com",
+    "rank": 0,
+    "date": "Jul 9, 2026",
+    "favicon": ""
+  },
+  {
+    "url": "https://medium.com/devdotcom/what-langchain-mcp-rag-and-ollama-showed-me-about-being-enough-aa7ce6d69b35",
+    "name": "What LangChain, MCP, RAG, and Ollama Showed Me About Being",
+    "snippet": "RAG came next, a way to pull in fresh info from the internet, and Ollama let me run powerful models like Mistral Small 3.1 right on my laptop.",
+    "host_name": "medium.com",
+    "rank": 1,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://blog.codeminer42.com/building-a-practical-ai-agent-with-rag-mcp-and-ollama",
+    "name": "Building a Practical AI Agent with RAG, MCP, and Ollama - The Miners",
+    "snippet": "Learn to build reliable AI agents using RAG, MCP, and Ollama. Discover best practices for grounded, maintainable, and low-hallucination ...",
+    "host_name": "blog.codeminer42.com",
+    "rank": 2,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://dev.to/gaodalie_ai/langchain-mcp-rag-ollama-the-key-to-powerful-agentic-ai-4b64",
+    "name": "LangChain + MCP + RAG + Ollama = The Key To Powerful Agentic AI",
+    "snippet": "In this video, I have a super quick tutorial showing you how to create a multi-agent chatbot using LangChain, MCP, RAG, and Ollama to build ...",
+    "host_name": "dev.to",
+    "rank": 3,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://ollama.com/search?c=tools",
+    "name": "Tools models - Ollama",
+    "snippet": "IBM Granite Models are a family of enterprise-ready, open foundation models that support multilingual capabilities, coding, retrieval-augmented generation (RAG) ...",
+    "host_name": "ollama.com",
+    "rank": 4,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://github.com/jonigl/mcp-client-for-ollama",
+    "name": "GitHub - jonigl/mcp-client-for-ollama",
+    "snippet": "Harness the power of local LLMs with this TUI MCP Client for Ollama. Featuring all core MCP primitives (tools, prompts, resources), agent mode, multi-server ...",
+    "host_name": "github.com",
+    "rank": 5,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://pub.towardsai.net/introduction-to-rag-basics-to-mastery-4-rag-with-mcp-the-future-of-dynamic-context-retrieval-93e3a900e652",
+    "name": "Introduction to RAG: Basics to Mastery. 4-RAG with MCP- The Future",
+    "snippet": "Agentic RAG with multi-step reasoning and tool use. In this article, we'll dive into something cutting-edge: RAG powered by MCP (Model Context ...",
+    "host_name": "pub.towardsai.net",
+    "rank": 6,
+    "date": "",
+    "favicon": ""
+  },
+  {
+    "url": "https://www.youtube.com/watch?v=YgBYQgehCB8",
+    "name": "LangChain + MCP + RAG + Ollama = The Key To Powerful Agentic AI",
+    "snippet": "ai #rag #mcp #webscraping #aiagent #chatbot #datascience #llm So, by the end of this Video, you will understand the difference between MCP ...",
+    "host_name": "www.youtube.com",
+    "rank": 7,
+    "date": "",
+    "favicon": ""
+  }
+]
