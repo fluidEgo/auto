@@ -1,6 +1,5 @@
 import { McpApp, Module, ConfigModule } from '@nitrostack/core';
-import { CalculatorModule } from './modules/calculator/calculator.module.js';
-import { RetrievalModule } from './modules/retrieval/retrieval.module.js'; // Added import
+import { BankingModule } from './modules/banking/banking.module.js';
 import { SystemHealthCheck } from './health/system.health.js';
 
 /**
@@ -24,8 +23,7 @@ import { SystemHealthCheck } from './health/system.health.js';
   description: 'Root application module',
   imports: [
     ConfigModule.forRoot(),
-    CalculatorModule,
-    RetrievalModule // Added module here
+    BankingModule
   ],
   providers: [
     SystemHealthCheck

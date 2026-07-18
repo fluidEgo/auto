@@ -9,24 +9,50 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
-model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  name      String?
+model Account {
+  id        String   @id
+  balance   Float
+  riskScore Int      @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
 
-model Post {
-  id        String   @id @default(cuid())
-  title     String
-  content   String?
-  published Boolean  @default(false)
-  authorId  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+model AuditLog {
+  id             String   @id @default(uuid())
+  toolName       String
+  payload        String
+  result         String
+  idempotencyKey String?
+  timestamp      DateTime @default(now())
+}
+
+// Immutable HITL mediation receipt — insert-only, never updated or deleted
+model MediationLog {
+  id           String   @id @default(uuid())
+  mediationId  String   @unique
+  toolName     String
+  payloadHash  String   // SHA-256 of the exact payload the human reviewed
+  action       String   // 'approve' | 'deny'
+  answer       String?  // human text answer for clarifications
+  amountUsd    Float?   // extracted for Bayesian threshold tuning
+  riskScore    Int?     // account risk score at time of decision
+  resolvedAt   DateTime @default(now())
+}
+
+// Distributed HITL suspension state — replaces the in-process mediationMap.
+// Survives scale-to-zero restarts and works across multiple replicas.
+model PendingMediation {
+  id           String    @id @default(uuid())
+  mediationId  String    @unique
+  payloadHash  String
+  rawPayload   String    // JSON-encoded payload shown to the human
+  contextJson  String    // JSON-encoded RehydrationContext for resume route
+  decision     String?   // NULL until human acts; then '{"action":"approve"|"deny","answer":"..."}'
+  expiresAt    DateTime
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
 }

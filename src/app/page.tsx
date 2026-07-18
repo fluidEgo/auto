@@ -1,649 +1,220 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback } from "react";
-import ReactMarkdown from "react-markdown";
-import {
-  Send,
-  ChevronDown,
-  Trash2,
-  Loader2,
-  Plug,
-  Unplug,
-} from "lucide-react";
+import React, { useState, useEffect, useRef } from "react";
+import { Send, Trash2, Activity, MessageSquare, Bot, AlertTriangle } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { PipelineVisualizer } from "@/components/pipeline/PipelineVisualizer";
+import { TelemetryPanel } from "@/components/telemetry/TelemetryPanel";
+import { MediationModal } from "@/components/hitl/MediationModal";
+import { useChatStream } from "@/hooks/use-chat-stream";
 
-/* ═══════════════════════════════════════════════════════════════════════════
-   Types
-   ═══════════════════════════════════════════════════════════════════════════ */
+export default function Dashboard() {
+  const [selectedModel, setSelectedModel] = useState("qwen2.5-coder:7b");
+  const [pipelineMode, setPipelineMode] = useState<'react' | 'plan'>('react');
+  const [inputValue, setInputValue] = useState("");
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
-interface DebugStep {
-  step: string;
-  systemPrompt: string;
-  userPrompt: string;
-  rawOutput: string;
-  parsed?: unknown;
-  durationMs: number;
-  error?: string;
-}
+  const {
+    messages,
+    pipelineState,
+    mediationRequest,
+    isStreaming,
+    sendMessage,
+    resolveMediation
+  } = useChatStream({
+    model: selectedModel,
+    mode: pipelineMode
+  });
 
-interface ChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  debugLog: DebugStep[];
-  toolUsed?: string | null;
-  toolResult?: unknown;
-  error?: string;
-  isStreaming?: boolean;
-}
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
 
-/* ═══════════════════════════════════════════════════════════════════════════
-   Step color map
-   ═══════════════════════════════════════════════════════════════════════════ */
-
-const STEP_STYLE: Record<string, string> = {
-  routing: "bg-amber-50 border-amber-200 text-amber-800",
-  extraction: "bg-sky-50 border-sky-200 text-sky-800",
-  execution: "bg-emerald-50 border-emerald-200 text-emerald-800",
-  synthesis: "bg-violet-50 border-violet-200 text-violet-800",
-  direct_synthesis: "bg-stone-50 border-stone-200 text-stone-700",
-  react_iter_1: "bg-emerald-50 border-emerald-200 text-emerald-800",
-  react_iter_2: "bg-emerald-50 border-emerald-300 text-emerald-900",
-  react_direct: "bg-sky-50 border-sky-200 text-sky-800",
-};
-
-// Dynamic color for any exec_step_N
-function getStepStyle(stepName: string): string {
-  if (STEP_STYLE[stepName]) return STEP_STYLE[stepName];
-  if (stepName.startsWith("react_iter_")) return STEP_STYLE["react_iter_2"];
-  if (stepName === "synthesis") return STEP_STYLE["synthesis"];
-  return "bg-stone-50 border-stone-200 text-stone-700";
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
-   StepCard — expandable debug card for one pipeline step
-   ═══════════════════════════════════════════════════════════════════════════ */
-
-function StepCard({ step }: { step: DebugStep }) {
-  const [open, setOpen] = useState(false);
-  const cls = getStepStyle(step.step);
-
-  return (
-    <div className={`rounded border p-2 text-xs ${cls}`}>
-      {/* Header row */}
-      <button
-        type="button"
-        className="flex w-full items-center gap-2 cursor-pointer text-left"
-        onClick={() => setOpen(!open)}
-      >
-        <span className="font-mono text-[11px] font-bold uppercase tracking-wider">
-          {step.step}
-        </span>
-        <span className="opacity-60">{step.durationMs}ms</span>
-        {step.error && (
-          <span className="font-medium text-red-600">
-            ⚠ {step.error.slice(0, 80)}
-          </span>
-        )}
-        <ChevronDown
-          size={13}
-          className={`ml-auto shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
-        />
-      </button>
-
-      {/* Expandable raw data */}
-      {open && (
-        <div className="mt-2 space-y-2 font-mono text-[11px] leading-relaxed">
-          {step.systemPrompt && (
-            <FieldBlock label="System Prompt" value={step.systemPrompt} />
-          )}
-          {step.userPrompt && (
-            <FieldBlock
-              label="User Prompt"
-              value={step.userPrompt}
-              maxLen={600}
-            />
-          )}
-          <FieldBlock label="Raw LLM Output" value={step.rawOutput} />
-          {step.parsed !== undefined && (
-            <div>
-              <Label>Parsed</Label>
-              <pre className="mt-0.5 whitespace-pre-wrap rounded border border-emerald-200 bg-emerald-50/80 p-2">
-                {JSON.stringify(step.parsed, null, 2)}
-              </pre>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* Small helpers to reduce repetition */
-
-function Label({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="mb-0.5 text-[10px] uppercase tracking-wider text-gray-400">
-      {children}
-    </div>
-  );
-}
-
-function FieldBlock({
-  label,
-  value,
-  maxLen,
-}: {
-  label: string;
-  value: string;
-  maxLen?: number;
-}) {
-  const display =
-    maxLen && value.length > maxLen
-      ? value.slice(0, maxLen) + "\n... (truncated)"
-      : value;
-  return (
-    <div>
-      <Label>{label}</Label>
-      <pre className="mt-0.5 whitespace-pre-wrap rounded border border-white/60 bg-white/60 p-2">
-        {display}
-      </pre>
-    </div>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
-   DebugPanel — collapsible panel showing all pipeline steps
-   ═══════════════════════════════════════════════════════════════════════════ */
-
-function DebugPanel({ debugLog }: { debugLog: DebugStep[] }) {
-  const [open, setOpen] = useState(false);
-  const totalMs = debugLog.reduce((s, d) => s + d.durationMs, 0);
-  const hasError = debugLog.some((d) => d.error);
-
-  return (
-    <div className="mt-2 overflow-hidden rounded-lg border">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs font-medium transition-colors ${
-          hasError
-            ? "bg-red-50 text-red-700 hover:bg-red-100"
-            : "bg-gray-50 text-gray-600 hover:bg-gray-100"
-        }`}
-      >
-        <ChevronDown
-          size={13}
-          className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
-        />
-        <span>Pipeline Debug</span>
-        <span className="opacity-50">
-          {debugLog.length} steps · {totalMs}ms
-        </span>
-        {hasError && (
-          <span className="ml-auto font-bold text-red-500">!</span>
-        )}
-      </button>
-      {open && (
-        <div className="space-y-2 bg-gray-50/50 p-2">
-          {debugLog.map((d, i) => (
-            <StepCard key={i} step={d} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
-   Main Page
-   ═══════════════════════════════════════════════════════════════════════════ */
-
-export default function Home() {
-  /* ── connection state ───────────────────────────────────────────── */
-  const [ollamaUrl, setOllamaUrl] = useState("http://localhost:11434");
-  const [models, setModels] = useState<string[]>([]);
-  const [selectedModel, setSelectedModel] = useState("");
-  const [connStatus, setConnStatus] = useState<
-    "idle" | "connecting" | "connected" | "error"
-  >("idle");
-  const [connError, setConnError] = useState("");
-
-  /* ── chat state ─────────────────────────────────────────────────── */
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState("");
-  const [loading, setLoading] = useState(false);
-
-
-  /* ── refs ───────────────────────────────────────────────────────── */
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const inputRef = React.useRef<HTMLTextAreaElement>(null);
-
-  /* ── auto-scroll on new messages ────────────────────────────────── */
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    scrollToBottom();
   }, [messages]);
 
-  /* ── connect to Ollama ──────────────────────────────────────────── */
-  const connect = useCallback(async () => {
-    setConnStatus("connecting");
-    setConnError("");
-    try {
-      const res = await fetch(
-        `/api/models?baseUrl=${encodeURIComponent(ollamaUrl)}`
-      );
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      if (!data.models?.length) {
-        throw new Error(
-          "No models found. Pull one: ollama pull qwen2.5:3b"
-        );
-      }
-      setModels(data.models.map((m: { name: string }) => m.name));
-      if (!data.models.find((m: { name: string }) => m.name === selectedModel)) {
-        setSelectedModel(data.models[0].name);
-      }
-      setConnStatus("connected");
-    } catch (err) {
-      setConnStatus("error");
-      setConnError(err instanceof Error ? err.message : "Connection failed");
-      setModels([]);
-      setSelectedModel("");
-    }
-  }, [ollamaUrl, selectedModel]);
-
-  /* ── send a message through the pipeline ────────────────────────── */
-  const handleSend = useCallback(async () => {
-    const text = input.trim();
-    if (!text || !selectedModel || loading || connStatus !== "connected")
-      return;
-
-    const userMsg: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: "user",
-      content: text,
-      debugLog: [],
-    };
-    const botMsg: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: "assistant",
-      content: "",
-      debugLog: [],
-      isStreaming: true,
-    };
-
-    setMessages((prev) => [...prev, userMsg, botMsg]);
-    setInput("");
-    setLoading(true);
-
-    try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          baseUrl: ollamaUrl,
-          model: selectedModel,
-          message: text,
-        }),
-      });
-
-      if (!res.ok) {
-        const errBody = await res
-          .json()
-          .catch(() => ({ error: "Request failed" }));
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === botMsg.id
-              ? {
-                  ...m,
-                  content: `Error: ${errBody.error}`,
-                  error: errBody.error,
-                  isStreaming: false,
-                }
-              : m
-          )
-        );
-        return;
-      }
-
-      /* ── SSE parser ──────────────────────────────────────────── */
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let eventType = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split("\n");
-        buf = lines.pop() || "";
-
-        for (const line of lines) {
-          if (line.startsWith("event: ")) {
-            eventType = line.slice(7).trim();
-          } else if (line.startsWith("data: ")) {
-            try {
-              const data = JSON.parse(line.slice(6));
-              const mid = botMsg.id; // capture for closure
-
-              if (eventType === "debug") {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === mid
-                      ? {
-                          ...m,
-                          debugLog: [
-                            ...(m.debugLog || []),
-                            data as DebugStep,
-                          ],
-                        }
-                      : m
-                  )
-                );
-              } else if (eventType === "token") {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === mid
-                      ? { ...m, content: m.content + (data.content || "") }
-                      : m
-                  )
-                );
-              } else if (eventType === "done") {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === mid
-                      ? {
-                          ...m,
-                          content: data.response || m.content,
-                          toolUsed: data.toolUsed,
-                          toolResult: data.toolResult,
-                          debugLog: data.debugLog || m.debugLog,
-                          error: data.error,
-                          isStreaming: false,
-                        }
-                      : m
-                  )
-                );
-              } else if (eventType === "error") {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === mid
-                      ? {
-                          ...m,
-                          content: `Error: ${data.error}`,
-                          error: data.error,
-                          isStreaming: false,
-                        }
-                      : m
-                  )
-                );
-              }
-            } catch {
-              /* skip malformed JSON */
-            }
-            eventType = "";
-          }
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === botMsg.id
-            ? {
-                ...m,
-                content: `Connection error: ${msg}`,
-                error: msg,
-                isStreaming: false,
-              }
-            : m
-        )
-      );
-    } finally {
-      setLoading(false);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [input, selectedModel, loading, connStatus, ollamaUrl]);
-
-  /* ── keyboard shortcuts ─────────────────────────────────────────── */
-  const handleChatKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  };
-  const handleUrlKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      connect();
-    }
+  const handleSendMessage = (text: string) => {
+    if (!text.trim()) return;
+    setInputValue("");
+    sendMessage(text);
   };
 
   const clearChat = () => {
-    setMessages([]);
-    setTimeout(() => inputRef.current?.focus(), 50);
+    // Just refresh the page or clear the messages if useChatStream exposed a clear method.
+    // For now we'll do a simple reload to clear state.
+    window.location.reload();
   };
 
-  /* ═══════════════════════════════════════════════════════════════════
-     Render
-     ═══════════════════════════════════════════════════════════════════ */
+  const toggleDummyMediation = () => {
+    // We don't need dummy mediation anymore, we have real mediation
+  };
+
   return (
-    <div className="flex h-dvh flex-col bg-white">
-      {/* ── Header ──────────────────────────────────────────────── */}
-      <header className="shrink-0 border-b bg-gray-50 px-4 py-2.5">
-        <div className="mx-auto flex max-w-3xl items-center justify-between">
-          <div>
-            <h1 className="text-sm font-semibold text-gray-900">
-              Myth
-            </h1>
-            <p className="mt-0.5 text-[11px] leading-none text-gray-400">
-              ReAct Agent Pipeline
-            </p>
+    <div className="flex h-screen w-full bg-zinc-50 dark:bg-zinc-950 overflow-hidden font-sans">
+      {/* Left Sidebar */}
+      <aside className="w-72 bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 flex flex-col z-10 shadow-sm shrink-0">
+        <div className="p-5 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-3">
+          <div className="bg-blue-600 p-2 rounded-xl text-white shadow-lg shadow-blue-600/20">
+            <Bot className="w-5 h-5" />
           </div>
-          {messages.length > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={clearChat}
-              className="h-7 w-7 p-0 text-gray-400 hover:text-gray-600"
-            >
-              <Trash2 size={14} />
-            </Button>
-          )}
+          <h1 className="font-bold text-xl text-zinc-900 dark:text-zinc-50 tracking-tight">Pipeline.ai</h1>
         </div>
-      </header>
-
-      {/* ── Connection Bar ──────────────────────────────────────── */}
-      <div className="shrink-0 border-b bg-white px-4 py-2.5">
-        <div className="mx-auto max-w-3xl space-y-2">
-          {/* URL + Connect */}
-          <div className="flex items-center gap-2">
-            <span className="shrink-0 text-xs font-medium text-gray-500">
-              Ollama
-            </span>
-            <input
-              type="text"
-              value={ollamaUrl}
-              onChange={(e) => setOllamaUrl(e.target.value)}
-              onKeyDown={handleUrlKeyDown}
-              className="flex-1 rounded border bg-gray-50 px-2 py-1 font-mono text-xs text-gray-700 outline-none focus:ring-1 focus:ring-gray-300"
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={connect}
-              disabled={connStatus === "connecting"}
-              className="shrink-0"
-            >
-              {connStatus === "connecting" ? (
-                <Loader2 size={13} className="animate-spin" />
-              ) : connStatus === "connected" ? (
-                <Plug size={13} className="text-emerald-600" />
-              ) : (
-                <Unplug size={13} />
-              )}
-              <span className="ml-1 text-xs">
-                {connStatus === "connecting"
-                  ? "..."
-                  : connStatus === "connected"
-                  ? "Connected"
-                  : "Connect"}
-              </span>
-            </Button>
+        
+        <div className="p-5 flex-1 flex flex-col gap-8 overflow-y-auto custom-scrollbar">
+          <div className="space-y-3">
+            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">Model Selection</label>
+            <Select value={selectedModel} onValueChange={setSelectedModel}>
+              <SelectTrigger className="w-full bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800">
+                <SelectValue placeholder="Select a model" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="qwen2.5-coder:7b">qwen2.5-coder:7b</SelectItem>
+                <SelectItem value="llama3:8b">llama3:8b</SelectItem>
+                <SelectItem value="mistral:7b">mistral:7b</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
-          {/* Model + tools + errors */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
-            {connStatus === "connected" && models.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-gray-400">Model:</span>
-                <select
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  className="rounded border bg-gray-50 px-1.5 py-0.5 font-mono text-xs text-gray-700 outline-none focus:ring-1 focus:ring-gray-300"
-                >
-                  {models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            {connStatus === "error" && (
-              <span className="text-red-500">{connError}</span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* ── Chat Area ───────────────────────────────────────────── */}
-      <main className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl space-y-4 px-4 py-4">
-          {/* Empty state */}
-          {messages.length === 0 && (
-            <div className="py-20 text-center">
-              <p className="text-sm text-gray-400">
-                {connStatus === "connected"
-                  ? "Connected — type a message to test the pipeline."
-                  : "Enter your Ollama URL above and click Connect."}
-              </p>
-              {connStatus === "connected" && (
-                <div className="mt-4 flex flex-wrap justify-center gap-2">
-                  {[
-                    "What's the weather in Tokyo?",
-                    "Search the web for latest AI news",
-                    "Calculate 2^10 + sqrt(144)",
-                    "List files in src/lib",
-                    "Search codebase for 'handleAuth'",
-                    "Get markdown from https://example.com",
-                    "Find the auth function and explain how it works",
-                    "Search codebase for API routes, then read the handler",
-                  ].map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      onClick={() => {
-                        setInput(q);
-                        setTimeout(() => inputRef.current?.focus(), 50);
-                      }}
-                      className="rounded-full border px-3 py-1.5 text-xs text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700"
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Messages */}
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={msg.role === "user" ? "flex justify-end" : ""}
-            >
-              <div
-                className={`max-w-[92%] ${
-                  msg.role === "user"
-                    ? "rounded-2xl rounded-br-sm bg-gray-900 px-3 py-2 text-sm text-white"
-                    : "rounded-2xl rounded-bl-sm border bg-gray-50 px-3 py-2"
-                }`}
+          <div className="space-y-3">
+            <label className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">Pipeline Mode</label>
+            <div className="flex bg-zinc-100 dark:bg-zinc-950 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800">
+              <button
+                onClick={() => setPipelineMode('react')}
+                className={`flex-1 text-sm py-1.5 px-3 rounded-md font-semibold transition-all duration-200 ${pipelineMode === 'react' ? 'bg-white dark:bg-zinc-800 shadow-sm text-blue-600 dark:text-blue-400' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'}`}
               >
-                {/* Assistant label */}
-                {msg.role === "assistant" && (
-                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-gray-400">
-                    {msg.isStreaming
-                      ? "Streaming..."
-                      : msg.error
-                      ? "Error"
-                      : "Assistant"}
-                    {msg.toolUsed && !msg.isStreaming && (
-                      <span className="ml-2 normal-case tracking-normal text-sky-600">
-                        → {msg.toolUsed}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {/* Content */}
-                {msg.role === "assistant" ? (
-                  msg.content ? (
-                    <div className="prose prose-sm prose-gray max-w-none text-sm">
-                      <ReactMarkdown>{msg.content}</ReactMarkdown>
-                    </div>
-                  ) : msg.isStreaming ? (
-                    <Loader2 size={16} className="animate-spin text-gray-400" />
-                  ) : null
-                ) : (
-                  <span>{msg.content}</span>
-                )}
-
-                {/* Debug panel (only after streaming ends) */}
-                {msg.role === "assistant" &&
-                  msg.debugLog.length > 0 &&
-                  !msg.isStreaming && <DebugPanel debugLog={msg.debugLog} />}
-              </div>
+                ReAct
+              </button>
+              <button
+                onClick={() => setPipelineMode('plan')}
+                className={`flex-1 text-sm py-1.5 px-3 rounded-md font-semibold transition-all duration-200 ${pipelineMode === 'plan' ? 'bg-white dark:bg-zinc-800 shadow-sm text-blue-600 dark:text-blue-400' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'}`}
+              >
+                Plan & Exec
+              </button>
             </div>
-          ))}
-          <div ref={bottomRef} />
+          </div>
+
+          <div className="mt-2 border-t border-zinc-200 dark:border-zinc-800 pt-6">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 mb-4">Pipeline Status</h3>
+            {/* Embedded Pipeline Visualizer */}
+            <PipelineVisualizer />
+          </div>
+        </div>
+
+        <div className="p-4 border-t border-zinc-200 dark:border-zinc-800 space-y-2">
+          {/* Button to show off the HITL dummy UI */}
+          <Button variant="outline" className="w-full gap-2 text-amber-600 border-amber-200 hover:bg-amber-50 dark:border-amber-900/50 dark:hover:bg-amber-950/30" onClick={toggleDummyMediation}>
+            <AlertTriangle className="w-4 h-4" />
+            Test HITL Modal
+          </Button>
+
+          <Button variant="outline" className="w-full gap-2 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200 dark:border-red-900/50 dark:hover:bg-red-950/30 transition-all" onClick={clearChat}>
+            <Trash2 className="w-4 h-4" />
+            Clear Chat
+          </Button>
+        </div>
+      </aside>
+
+      {/* Center Column - Chat Interface */}
+      <main className="flex-1 flex flex-col min-w-0 relative bg-zinc-50/50 dark:bg-black">
+        <header className="h-16 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center px-6 justify-between shrink-0 bg-white/50 dark:bg-zinc-950/50 backdrop-blur-xl z-10 sticky top-0">
+          <div className="flex items-center gap-3">
+            <MessageSquare className="w-5 h-5 text-zinc-400" />
+            <h2 className="font-semibold text-zinc-800 dark:text-zinc-200">Main Pipeline Chat</h2>
+          </div>
+          {isStreaming && (
+            <span className="flex items-center gap-2 text-xs font-semibold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 rounded-full border border-amber-200 dark:border-amber-900/50 animate-pulse">
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+              </span>
+              Processing Pipeline...
+            </span>
+          )}
+        </header>
+
+        <div className="flex-1 overflow-y-auto p-6 space-y-6 custom-scrollbar">
+          {messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-zinc-400 dark:text-zinc-600 space-y-4">
+              <div className="w-16 h-16 rounded-full bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center border border-zinc-200 dark:border-zinc-800">
+                <Activity className="w-8 h-8 opacity-50 text-blue-500" />
+              </div>
+              <p className="font-medium text-sm">Start a conversation to trigger the pipeline.</p>
+            </div>
+          ) : (
+            messages.map((msg, idx) => (
+              <div key={idx} className={`flex flex-col max-w-[85%] ${msg.role === 'user' ? 'ml-auto items-end' : 'mr-auto items-start'}`}>
+                {msg.phase && (
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-blue-500 mb-1.5 ml-1">
+                    {msg.phase} Phase
+                  </span>
+                )}
+                <div 
+                  className={`p-4 rounded-2xl shadow-sm text-sm leading-relaxed
+                    ${msg.role === 'user' 
+                      ? 'bg-blue-600 text-white rounded-br-sm shadow-blue-600/20' 
+                      : msg.role === 'system' 
+                        ? 'bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 font-mono text-xs rounded-tl-sm w-full' 
+                        : 'bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 rounded-bl-sm'
+                    }`}
+                >
+                  {msg.content}
+                </div>
+              </div>
+            ))
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        <div className="p-6 bg-transparent shrink-0">
+          <form 
+            onSubmit={(e) => { e.preventDefault(); handleSendMessage(inputValue); }}
+            className="flex gap-2 max-w-4xl mx-auto relative group"
+          >
+            <div className="absolute inset-0 bg-blue-500/5 dark:bg-blue-500/10 rounded-full blur-xl transition-all group-focus-within:bg-blue-500/20"></div>
+            <Input
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              placeholder="Ask the agent to perform a task..."
+              className="flex-1 rounded-full pl-6 pr-14 py-6 bg-white dark:bg-zinc-900/90 backdrop-blur border-zinc-200 dark:border-zinc-800 focus-visible:ring-blue-500 shadow-sm relative z-10"
+              disabled={isStreaming}
+            />
+            <Button 
+              type="submit" 
+              size="icon"
+              disabled={!inputValue.trim() || isStreaming}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full w-10 h-10 bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 transition-all z-20"
+            >
+              <Send className="w-4 h-4 ml-0.5" />
+            </Button>
+          </form>
         </div>
       </main>
 
-      {/* ── Input Bar ──────────────────────────────────────────── */}
-      <div className="shrink-0 border-t bg-white px-4 py-3">
-        <div className="mx-auto flex max-w-3xl items-end gap-2">
-          <Textarea
-            ref={inputRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleChatKeyDown}
-            placeholder={
-              connStatus === "connected"
-                ? "Type a message... (Enter to send, Shift+Enter for newline)"
-                : "Connect to Ollama first..."
-            }
-            disabled={connStatus !== "connected" || loading}
-            className="min-h-[38px] max-h-[120px] resize-none text-sm"
-            rows={1}
-          />
-          <Button
-            size="sm"
-            onClick={handleSend}
-            disabled={
-              !input.trim() || !selectedModel || loading || connStatus !== "connected"
-            }
-          >
-            {loading ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <Send size={15} />
-            )}
-          </Button>
-        </div>
-      </div>
+      {/* Right Sidebar - Replacing previous hardcoded sidebar with the new TelemetryPanel */}
+      <aside className="w-80 shrink-0 hidden xl:flex flex-col z-10">
+        <TelemetryPanel />
+      </aside>
+
+      {/* HITL Mediation Modal */}
+      <MediationModal
+        isOpen={!!mediationRequest}
+        type={mediationRequest?.type || 'tool_approval'}
+        tool={mediationRequest?.tool}
+        risk={mediationRequest?.risk}
+        payload={mediationRequest?.payload}
+        question={mediationRequest?.question}
+        reason={mediationRequest?.reason}
+        payloadHash={mediationRequest?.payloadHash}
+        metadata={mediationRequest?.metadata}
+        onApprove={() => resolveMediation('approve')}
+        onDeny={() => resolveMediation('deny')}
+        onSubmitAnswer={(answer) => resolveMediation('approve', answer)}
+        onClose={() => resolveMediation('deny')}
+      />
     </div>
   );
 }
