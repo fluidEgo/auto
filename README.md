@@ -66,7 +66,7 @@ A crucial element of the compliance pitch. FinGate features persistent, non-repu
    ```
 
 5. **Access the UI:**
-   Open [http://localhost:3000](http://localhost:3000) in your browser.
+   Open http://localhost:3000 in your browser.
 
 ### Running the Adversarial Pentest
 
