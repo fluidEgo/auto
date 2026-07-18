@@ -30,7 +30,7 @@ export async function POST(request: Request) {
     // ── Cryptographic Intent Verification ────────────────────────────────────
     // Verify the hash the client submits matches what was computed at suspension
     // time. This proves the human authorised the exact payload they were shown.
-    if (payloadHash && payloadHash !== entry.payloadHash) {
+    if (!payloadHash || payloadHash !== entry.payloadHash) {
       console.error(
         `[MEDIATION] Hash mismatch for ${mediationId}.\n` +
         `  Stored:   ${entry.payloadHash.slice(0, 24)}...\n` +

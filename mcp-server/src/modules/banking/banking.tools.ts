@@ -39,13 +39,18 @@ export class BankingTools {
       return { error: 'Insufficient funds' };
     }
 
+    const dynamicThreshold = await this.stateService.getDynamicThreshold();
+
     // Interception Gate
-    if (amount > 10000 || source.riskScore > 80) {
+    if (amount > dynamicThreshold || source.riskScore > 80) {
       await this.stateService.logIntercept('transfer_funds', input, 'requires_mediation');
       return {
         status: 'requires_mediation',
         reason: 'High risk operation requires user approval',
-        metadata: { thresholdExceeded: true, requiredClearance: 'Level 2' }
+        amount: amount,
+        toolName: 'transfer_funds',
+        riskScore: source.riskScore,
+        metadata: { thresholdExceeded: amount > dynamicThreshold, requiredClearance: 'Level 2' }
       };
     }
 
@@ -96,7 +101,10 @@ export class BankingTools {
       return {
         status: 'requires_mediation',
         reason: 'High risk credit limit update requires user approval',
-        metadata: { thresholdExceeded: true, requiredClearance: 'Level 2' }
+        amount: newLimit,
+        toolName: 'update_credit_limit',
+        riskScore: account.riskScore,
+        metadata: { thresholdExceeded: newLimit > 50000, requiredClearance: 'Level 2' }
       };
     }
 

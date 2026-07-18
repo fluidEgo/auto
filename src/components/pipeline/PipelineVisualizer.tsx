@@ -4,26 +4,7 @@ import React from 'react';
 import { CheckCircle2, Circle, Loader2, Wrench, Check, XCircle } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 
-const dummyPipelineState = {
-  currentPhase: 'executor',
-  phases: {
-    planner: { status: 'completed', tokens: 142 },
-    executor: { 
-      status: 'active', 
-      tools: [
-        { name: 'read_file_chunk', args: { file: 'src/lib/pipeline.ts', start: 10, end: 45 }, status: 'success' },
-        { name: 'db_query', args: { sql: 'SELECT * FROM users' }, status: 'executing' }
-      ]
-    },
-    synthesizer: { status: 'pending', tokens: 0 }
-  }
-};
-
-type ToolCall = {
-  name: string;
-  args: Record<string, any>;
-  status: 'success' | 'executing' | 'failed';
-};
+import type { PipelineState, ToolCall } from '@/hooks/use-chat-stream';
 
 function ToolCallCard({ tool }: { tool: ToolCall }) {
   return (
@@ -53,8 +34,8 @@ function ToolCallCard({ tool }: { tool: ToolCall }) {
           )}
         </div>
       </div>
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md p-2 overflow-x-auto custom-scrollbar shadow-inner">
-        <pre className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 m-0 leading-relaxed">
+      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md p-2 overflow-hidden shadow-inner min-w-0 w-full">
+        <pre className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 m-0 leading-relaxed whitespace-pre-wrap break-words min-w-0 max-w-full">
           {JSON.stringify(tool.args, null, 2)}
         </pre>
       </div>
@@ -62,8 +43,8 @@ function ToolCallCard({ tool }: { tool: ToolCall }) {
   );
 }
 
-export function PipelineVisualizer() {
-  const { phases } = dummyPipelineState;
+export function PipelineVisualizer({ pipelineState }: { pipelineState: PipelineState }) {
+  const { phases } = pipelineState;
 
   const renderStatusIcon = (status: string) => {
     switch (status) {
@@ -100,7 +81,7 @@ export function PipelineVisualizer() {
         <div className="flex-1 pt-1">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 text-sm uppercase tracking-wide">
-              🧠 Planner
+              Planner
             </h3>
             {phases.planner.tokens > 0 && (
               <span className="text-xs text-zinc-500 font-mono bg-zinc-100 dark:bg-zinc-900 px-2 py-0.5 rounded-md">
@@ -118,7 +99,7 @@ export function PipelineVisualizer() {
         <div className="flex-1 pt-1">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 text-sm uppercase tracking-wide">
-              ⚙️ Executor
+              Executor
             </h3>
           </div>
           <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mt-1 mb-4">Model: qwen2.5-coder:7b</p>
@@ -139,7 +120,7 @@ export function PipelineVisualizer() {
         <div className="flex-1 pt-1">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 text-sm uppercase tracking-wide">
-              📝 Synthesizer
+              Synthesizer
             </h3>
             {phases.synthesizer.tokens > 0 && (
               <span className="text-xs text-zinc-500 font-mono bg-zinc-100 dark:bg-zinc-900 px-2 py-0.5 rounded-md">

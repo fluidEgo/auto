@@ -155,6 +155,10 @@ async function writeAuditLog(
         ? rawPayload.newLimit
         : null;
 
+    const riskScore = typeof rawPayload.riskScore === 'number'
+      ? rawPayload.riskScore
+      : null;
+
     await prisma.mediationLog.create({
       data: {
         mediationId,
@@ -163,7 +167,7 @@ async function writeAuditLog(
         action,
         answer: answer ?? null,
         amountUsd,
-        riskScore: null,
+        riskScore,
       },
     });
     console.log(`[AUDIT] Immutable log written for ${mediationId} — action: ${action}`);

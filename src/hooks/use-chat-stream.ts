@@ -183,10 +183,45 @@ export function useChatStream({
             break;
 
           case 'debug':
-            setPipelineState(prev => ({
-              ...prev,
-              currentPhase: data.phase || prev.currentPhase,
-            }));
+            setPipelineState(prev => {
+              const newState = { ...prev, phases: { ...prev.phases } };
+              const step = data.step || '';
+              
+              if (step === 'routing' || step === 'extraction') {
+                newState.currentPhase = 'planner';
+                newState.phases.planner = { ...newState.phases.planner, status: 'active' };
+              } else if (step.startsWith('react_iter_') || step === 'execution') {
+                newState.currentPhase = 'executor';
+                newState.phases.planner = { ...newState.phases.planner, status: 'completed' };
+                newState.phases.executor = { ...newState.phases.executor, status: 'active' };
+                
+                if (data.parsed && Array.isArray(data.parsed)) {
+                  const newTools = data.parsed.map((p: any) => ({
+                    name: p.tool,
+                    args: typeof p.args === 'string' ? JSON.parse(p.args) : p.args,
+                    status: 'success'
+                  }));
+                  newState.phases.executor.tools = [...(newState.phases.executor.tools || []), ...newTools];
+                } else if (step === 'execution' && data.userPrompt) {
+                  const match = data.userPrompt.match(/^(\w+)\((.*)\)$/);
+                  if (match) {
+                    try {
+                      newState.phases.executor.tools = [{
+                        name: match[1],
+                        args: JSON.parse(match[2]),
+                        status: data.error ? 'failed' : 'success'
+                      }];
+                    } catch {}
+                  }
+                }
+              } else if (step === 'react_direct' || step === 'synthesize') {
+                newState.currentPhase = 'synthesizer';
+                newState.phases.executor = { ...newState.phases.executor, status: 'completed' };
+                newState.phases.synthesizer = { ...newState.phases.synthesizer, status: 'active' };
+              }
+              
+              return newState;
+            });
             break;
 
           case 'suspension_active': {
@@ -209,6 +244,18 @@ export function useChatStream({
           }
 
           case 'done':
+            if (data.error) {
+              setMessages(prev => [...prev, { role: 'system', content: `Error: ${data.error}` }]);
+            }
+            setPipelineState(prev => ({
+              ...prev,
+              currentPhase: 'synthesizer',
+              phases: {
+                ...prev.phases,
+                executor: { ...prev.phases.executor, status: 'completed' },
+                synthesizer: { ...prev.phases.synthesizer, status: 'completed' }
+              }
+            }));
             setIsStreaming(false);
             break;
 
