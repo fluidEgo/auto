@@ -44,6 +44,7 @@ function ToolCallCard({ tool }: { tool: ToolCall }) {
 }
 
 export function PipelineVisualizer({ pipelineState }: { pipelineState: PipelineState }) {
+  if (!pipelineState || !pipelineState.phases) return null;
   const { phases } = pipelineState;
 
   const renderStatusIcon = (status: string) => {
