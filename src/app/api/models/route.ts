@@ -4,7 +4,7 @@
  * GET ?baseUrl=http://localhost:11434 → { models: [...] }
  */
 
-import { listModels, checkHealth } from "@/lib/ollama";
+import { listModels, checkHealth } from "@/domain/agent/ollama";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
