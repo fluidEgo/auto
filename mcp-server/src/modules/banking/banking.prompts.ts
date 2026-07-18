@@ -1,7 +1,7 @@
 import { PromptDecorator as Prompt } from '@nitrostack/core';
 
 export class BankingPrompts {
-  @Prompt({ name: 'banking_guardrails' })
+  @Prompt({ name: 'banking_guardrails', description: 'Guardrails for banking module' })
   getBankingGuardrails() {
     return {
       messages: [

@@ -5,8 +5,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
     return c > 3 && r && Object.defineProperty(target, key, r), r;
 };
 import { McpApp, Module, ConfigModule } from '@nitrostack/core';
-import { CalculatorModule } from './modules/calculator/calculator.module.js';
-import { RetrievalModule } from './modules/retrieval/retrieval.module.js'; // ADD THIS
+import { BankingModule } from './modules/banking/banking.module.js';
 import { SystemHealthCheck } from './health/system.health.js';
 /**
  * Root Application Module
@@ -32,8 +31,7 @@ AppModule = __decorate([
         description: 'Root application module',
         imports: [
             ConfigModule.forRoot(),
-            CalculatorModule,
-            RetrievalModule // ADD THIS
+            BankingModule
         ],
         providers: [
             SystemHealthCheck
@@ -41,4 +39,3 @@ AppModule = __decorate([
     })
 ], AppModule);
 export { AppModule };
-//# sourceMappingURL=app.module.js.map

@@ -8,25 +8,26 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PipelineVisualizer } from "@/components/pipeline/PipelineVisualizer";
 import { TelemetryPanel } from "@/components/telemetry/TelemetryPanel";
-import { MediationModal, dummyApproval, dummyClarification } from "@/components/hitl/MediationModal";
-
-type Message = {
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  phase?: string;
-};
+import { MediationModal } from "@/components/hitl/MediationModal";
+import { useChatStream } from "@/hooks/use-chat-stream";
 
 export default function Dashboard() {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [isStreaming, setIsStreaming] = useState(false);
   const [selectedModel, setSelectedModel] = useState("qwen2.5-coder:7b");
   const [pipelineMode, setPipelineMode] = useState<'react' | 'plan'>('react');
   const [inputValue, setInputValue] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Dummy state to show off the MediationModal
-  const [showMediation, setShowMediation] = useState(false);
-  const [mediationType, setMediationType] = useState<'tool_approval' | 'clarification'>('tool_approval');
+  const {
+    messages,
+    pipelineState,
+    mediationRequest,
+    isStreaming,
+    sendMessage,
+    resolveMediation
+  } = useChatStream({
+    model: selectedModel,
+    mode: pipelineMode
+  });
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -38,32 +39,18 @@ export default function Dashboard() {
 
   const handleSendMessage = (text: string) => {
     if (!text.trim()) return;
-    
-    const newUserMsg: Message = { role: 'user', content: text };
-    setMessages(prev => [...prev, newUserMsg]);
     setInputValue("");
-    setIsStreaming(true);
-
-    let step = 0;
-    const interval = setInterval(() => {
-      step++;
-      if (step === 1) {
-        setMessages(prev => [...prev, { role: 'system', content: 'Phase 1: Planning started...', phase: 'Planner' }]);
-      } else if (step === 2) {
-        setMessages(prev => [...prev, { role: 'system', content: 'Phase 2: Executing db_query...', phase: 'Executor' }]);
-      } else if (step === 3) {
-        setMessages(prev => [...prev, { role: 'assistant', content: `Here is the synthesized response for: "${text}"`, phase: 'Synthesizer' }]);
-        setIsStreaming(false);
-        clearInterval(interval);
-      }
-    }, 500);
+    sendMessage(text);
   };
 
-  const clearChat = () => setMessages([]);
+  const clearChat = () => {
+    // Just refresh the page or clear the messages if useChatStream exposed a clear method.
+    // For now we'll do a simple reload to clear state.
+    window.location.reload();
+  };
 
   const toggleDummyMediation = () => {
-    setMediationType(prev => prev === 'tool_approval' ? 'clarification' : 'tool_approval');
-    setShowMediation(true);
+    // We don't need dummy mediation anymore, we have real mediation
   };
 
   return (
@@ -214,16 +201,19 @@ export default function Dashboard() {
 
       {/* HITL Mediation Modal */}
       <MediationModal
-        isOpen={showMediation}
-        type={mediationType}
-        tool={mediationType === 'tool_approval' ? dummyApproval.tool : undefined}
-        risk={dummyApproval.risk}
-        payload={mediationType === 'tool_approval' ? dummyApproval.payload : undefined}
-        question={mediationType === 'clarification' ? dummyClarification.question : undefined}
-        onApprove={() => setShowMediation(false)}
-        onDeny={() => setShowMediation(false)}
-        onSubmitAnswer={(answer) => setShowMediation(false)}
-        onClose={() => setShowMediation(false)}
+        isOpen={!!mediationRequest}
+        type={mediationRequest?.type || 'tool_approval'}
+        tool={mediationRequest?.tool}
+        risk={mediationRequest?.risk}
+        payload={mediationRequest?.payload}
+        question={mediationRequest?.question}
+        reason={mediationRequest?.reason}
+        payloadHash={mediationRequest?.payloadHash}
+        metadata={mediationRequest?.metadata}
+        onApprove={() => resolveMediation('approve')}
+        onDeny={() => resolveMediation('deny')}
+        onSubmitAnswer={(answer) => resolveMediation('approve', answer)}
+        onClose={() => resolveMediation('deny')}
       />
     </div>
   );

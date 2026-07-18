@@ -1,43 +1,41 @@
-export interface Account {
-  id: string;
-  balance: number;
-  riskScore: number;
-}
+import { PrismaClient } from '@prisma/client';
 
-export interface AuditLogEntry {
-  timestamp: string;
-  operation: string;
-  payload: any;
-}
+const prisma = new PrismaClient();
 
 export class BankingStateService {
-  private readonly ledger: Record<string, Account> = {
-    '1000000001': { id: '1000000001', balance: 1000, riskScore: 10 },
-    '1000000002': { id: '1000000002', balance: 5000, riskScore: 30 },
-    '1000000003': { id: '1000000003', balance: 20000, riskScore: 85 },
-  };
-
-  private readonly auditLogs: AuditLogEntry[] = [];
-
-  getAccount(id: string): Account | undefined {
-    return this.ledger[id];
+  async getAccount(id: string) {
+    return prisma.account.findUnique({ where: { id } });
   }
 
-  updateBalance(id: string, amount: number): void {
-    if (this.ledger[id]) {
-      this.ledger[id].balance += amount;
-    }
-  }
-
-  logIntercept(operation: string, payload: any): void {
-    this.auditLogs.push({
-      timestamp: new Date().toISOString(),
-      operation,
-      payload
+  async updateBalance(id: string, amount: number) {
+    return prisma.account.update({
+      where: { id },
+      data: { balance: { increment: amount } }
     });
   }
 
-  getAuditLogs(): AuditLogEntry[] {
-    return [...this.auditLogs];
+  async updateRiskScore(id: string, newScore: number) {
+    return prisma.account.update({
+      where: { id },
+      data: { riskScore: newScore }
+    });
+  }
+
+  async logIntercept(operation: string, payload: any, result: string, idempotencyKey?: string) {
+    return prisma.auditLog.create({
+      data: {
+        toolName: operation,
+        payload: JSON.stringify(payload),
+        result,
+        idempotencyKey
+      }
+    });
+  }
+
+  async getAuditLogs() {
+    return prisma.auditLog.findMany({
+      orderBy: { timestamp: 'desc' },
+      take: 50
+    });
   }
 }

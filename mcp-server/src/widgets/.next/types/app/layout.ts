@@ -1,4 +1,4 @@
-// File: C:\Users\karth\auto\mcp-server\src\widgets\app\layout.tsx
+// File: /home/gin/Downloads/ABDM/Compressed/auto/mcp-server/src/widgets/app/layout.tsx
 import * as entry from '../../../app/layout.js'
 import type { ResolvingMetadata, ResolvingViewport } from 'next/dist/lib/metadata/types/metadata-interface.js'
 

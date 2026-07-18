@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 
 // Shared Types
 export type Message = {
@@ -34,6 +34,14 @@ export type MediationRequest = {
   risk?: 'low' | 'medium' | 'high';
   payload?: Record<string, any>;
   question?: string;
+  mediationId?: string;
+  payloadHash?: string;
+  reason?: string;
+  resumeUrl?: string;
+  metadata?: {
+    thresholdExceeded?: boolean;
+    requiredClearance?: string;
+  };
 } | null;
 
 interface UseChatStreamOptions {
@@ -42,138 +50,234 @@ interface UseChatStreamOptions {
   mode: 'react' | 'plan';
 }
 
-export function useChatStream({ 
-  baseUrl = "http://localhost:11434", 
-  model, 
-  mode 
+/**
+ * Consume an SSE stream, calling `onEvent` for each parsed event.
+ * Returns when the stream closes.
+ */
+async function consumeSSE(
+  response: Response,
+  onEvent: (eventType: string, data: any) => void
+): Promise<void> {
+  if (!response.body) throw new Error("No response body");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let currentEvent = 'message';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const chunk = decoder.decode(value, { stream: true });
+    for (const line of chunk.split('\n')) {
+      if (!line.trim()) continue;
+      if (line.startsWith('event: ')) {
+        currentEvent = line.slice(7).trim();
+      } else if (line.startsWith('data: ')) {
+        try {
+          const data = JSON.parse(line.slice(6));
+          onEvent(currentEvent, data);
+        } catch (err) {
+          console.error("Failed to parse SSE event:", err, "Line:", line);
+        }
+      }
+    }
+  }
+}
+
+export function useChatStream({
+  baseUrl = "http://localhost:11434",
+  model,
+  mode,
 }: UseChatStreamOptions) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [mediationRequest, setMediationRequest] = useState<MediationRequest>(null);
-  
-  // Initial clean state for the pipeline visualizer
+
   const [pipelineState, setPipelineState] = useState<PipelineState>({
     currentPhase: 'planner',
     phases: {
       planner: { status: 'pending', tokens: 0 },
       executor: { status: 'pending', tokens: 0, tools: [] },
-      synthesizer: { status: 'pending', tokens: 0 }
-    }
+      synthesizer: { status: 'pending', tokens: 0 },
+    },
   });
+
+  // Ref to the current mediation so resolveMediation closes over it stably
+  const mediationRef = useRef<MediationRequest>(null);
+
+  const appendToken = useCallback((content: string) => {
+    setMessages(prev => {
+      const msgs = [...prev];
+      if (msgs.length > 0 && msgs[msgs.length - 1].role === 'assistant') {
+        msgs[msgs.length - 1] = {
+          ...msgs[msgs.length - 1],
+          content: msgs[msgs.length - 1].content + content,
+        };
+      } else {
+        msgs.push({ role: 'assistant', content });
+      }
+      return msgs;
+    });
+  }, []);
+
+  /**
+   * Consume a resume SSE stream after mediation is resolved.
+   * Opens GET /api/resume/[mediationId] and processes events identically
+   * to the primary stream.
+   */
+  const consumeResumeStream = useCallback(async (resumeUrl: string) => {
+    try {
+      const res = await fetch(resumeUrl, { method: 'GET' });
+      if (!res.ok) throw new Error(`Resume stream error: ${res.statusText}`);
+
+      await consumeSSE(res, (eventType, data) => {
+        switch (eventType) {
+          case 'resuming':
+            setMessages(prev => [...prev, {
+              role: 'system',
+              content: `🔄 Pipeline resuming after ${data.action === 'approve' ? 'approval' : 'denial'}...`,
+            }]);
+            break;
+          case 'token':
+            appendToken(data.content);
+            break;
+          case 'done':
+            setIsStreaming(false);
+            setMediationRequest(null);
+            mediationRef.current = null;
+            break;
+          case 'error':
+            throw new Error(data.error);
+        }
+      });
+    } catch (err) {
+      console.error("Resume stream error:", err);
+      setMessages(prev => [...prev, {
+        role: 'system',
+        content: `⚠️ Resume error: ${err instanceof Error ? err.message : 'Unknown error'}`,
+      }]);
+    } finally {
+      setIsStreaming(false);
+    }
+  }, [appendToken]);
 
   const sendMessage = useCallback(async (text: string) => {
     if (!text.trim()) return;
 
-    // Optimistically add user message to the chat
     const userMessage: Message = { role: 'user', content: text };
     setMessages(prev => [...prev, userMessage]);
     setIsStreaming(true);
 
     try {
-      // 1. Send the POST request to the backend with the required payload structure
       const response = await fetch('/api/chat', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          baseUrl,
-          model,
-          mode,
-          // In a real app, you might send the full conversation history. 
-          // For now, per requirements, we send the single user interaction.
-          messages: [userMessage] 
-        })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl, model, mode, message: text }),
       });
 
-      if (!response.ok) {
-        throw new Error(`API error: ${response.statusText}`);
-      }
+      if (!response.ok) throw new Error(`API error: ${response.statusText}`);
 
-      if (!response.body) {
-        throw new Error("No response body returned from server");
-      }
+      await consumeSSE(response, (eventType, data) => {
+        switch (eventType) {
+          case 'token':
+            appendToken(data.content);
+            break;
 
-      // 2. Consume the Server-Sent Events (SSE) Stream
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      
-      let done = false;
-      
-      while (!done) {
-        const { value, done: readerDone } = await reader.read();
-        done = readerDone;
-        
-        if (value) {
-          const chunk = decoder.decode(value, { stream: true });
-          const lines = chunk.split('\n');
+          case 'debug':
+            setPipelineState(prev => ({
+              ...prev,
+              currentPhase: data.phase || prev.currentPhase,
+            }));
+            break;
 
-          for (const line of lines) {
-            if (!line.trim()) continue;
-            
-            // Standard SSE format begins with "data: "
-            if (line.startsWith('data: ')) {
-              try {
-                const data = JSON.parse(line.slice(6));
-                
-                // Handle various types of SSE events emitted by the backend pipeline
-                switch (data.type) {
-                  case 'message':
-                    // Append a new assistant/system message
-                    setMessages(prev => [...prev, data.message]);
-                    break;
-                  case 'pipeline_update':
-                    // Update the visualizer phases (Planner -> Executor -> Synthesizer)
-                    setPipelineState(data.state);
-                    break;
-                  case 'mediation_request':
-                    // Trigger the HITL Modal
-                    setMediationRequest(data.request);
-                    break;
-                  case 'error':
-                    throw new Error(data.error);
-                  default:
-                    console.warn("Unhandled SSE event type:", data.type);
-                }
-              } catch (err) {
-                console.error("Failed to parse SSE event:", err, "Line:", line);
-              }
-            }
+          case 'suspension_active': {
+            // Stream is closing — set mediation state and wait for human input
+            const med: MediationRequest = {
+              type: 'tool_approval',
+              risk: data.metadata?.requiredClearance === 'Level 2' ? 'high' : 'medium',
+              tool: data.toolName ?? 'banking_operation',
+              payload: data,
+              reason: data.reason,
+              metadata: data.metadata,
+              mediationId: data.mediationId,
+              payloadHash: data.payloadHash,
+              resumeUrl: data.resumeUrl,
+            };
+            mediationRef.current = med;
+            setMediationRequest(med);
+            // isStreaming stays true until resume stream completes
+            break;
           }
+
+          case 'done':
+            setIsStreaming(false);
+            break;
+
+          case 'error':
+            throw new Error(data.error);
+
+          default:
+            console.warn("Unhandled SSE event:", eventType);
         }
-      }
+      });
     } catch (error) {
       console.error("Stream error:", error);
-      setMessages(prev => [...prev, { 
-        role: 'system', 
-        content: `Error: ${error instanceof Error ? error.message : "Unknown error occurred"}`
-      }]);
-    } finally {
-      setIsStreaming(false);
-    }
-  }, [baseUrl, model, mode]);
-
-  /**
-   * Used by the HITL MediationModal to resolve a blocked execution.
-   */
-  const resolveMediation = useCallback(async (action: 'approve' | 'deny', answer?: string) => {
-    try {
-      // Typically, you would send the approval back to a specific mediation endpoint 
-      // or to the same /api/chat stream with an active session ID.
-      // await fetch('/api/mediate', { 
-      //   method: 'POST', 
-      //   body: JSON.stringify({ action, answer }) 
-      // });
-      
       setMessages(prev => [...prev, {
         role: 'system',
-        content: action === 'approve' ? 'Mediation Approved. Resuming pipeline...' : 'Mediation Denied. Pipeline halted.'
+        content: `Error: ${error instanceof Error ? error.message : "Unknown error"}`,
       }]);
-    } finally {
-      // Clear the modal
-      setMediationRequest(null);
+      setIsStreaming(false);
     }
-  }, []);
+  }, [baseUrl, model, mode, appendToken]);
+
+  /**
+   * Resolve a suspended mediation:
+   * 1. POST the decision to /api/mediate (with hash verification)
+   * 2. On success, open GET /api/resume/[mediationId] to consume the continuation stream
+   */
+  const resolveMediation = useCallback(async (action: 'approve' | 'deny', answer?: string) => {
+    const med = mediationRef.current;
+    if (!med?.mediationId) return;
+
+    const { mediationId, payloadHash, resumeUrl } = med;
+
+    // Clear modal immediately for UX responsiveness
+    setMediationRequest(null);
+    mediationRef.current = null;
+
+    setMessages(prev => [...prev, {
+      role: 'system',
+      content: action === 'approve'
+        ? `✅ Authorization sent (ID: ${mediationId.slice(0, 8)}…). Reconnecting pipeline...`
+        : `🛑 Denial sent (ID: ${mediationId.slice(0, 8)}…). Halting pipeline.`,
+    }]);
+
+    try {
+      // FIX: Content-Type header (was missing in previous version)
+      const res = await fetch('/api/mediate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, answer, mediationId, payloadHash }),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({ error: 'Unknown error' }));
+        setMessages(prev => [...prev, {
+          role: 'system',
+          content: `⚠️ Mediation failed: ${errBody.error}`,
+        }]);
+        setIsStreaming(false);
+        return;
+      }
+
+      const { resumeUrl: serverResumeUrl } = await res.json();
+
+      // Open a fresh SSE connection to consume the pipeline continuation
+      await consumeResumeStream(serverResumeUrl || resumeUrl || `/api/resume/${mediationId}`);
+    } catch (err) {
+      console.error("resolveMediation error:", err);
+      setIsStreaming(false);
+    }
+  }, [consumeResumeStream]);
 
   return {
     messages,
@@ -181,6 +285,6 @@ export function useChatStream({
     mediationRequest,
     isStreaming,
     sendMessage,
-    resolveMediation
+    resolveMediation,
   };
 }
