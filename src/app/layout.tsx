@@ -13,8 +13,14 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Multi-Agent AI Pipeline",
-  description: "Multi-Agent AI Pipeline with Human-in-the-Loop mediation.",
+  title: "typus — The Agent That Grows With You",
+  description: "An intelligent AI agent powered by small language models with human-in-the-loop mediation. Open source, MIT licensed.",
+  keywords: ["AI agent", "small language models", "human-in-the-loop", "open source", "typus"],
+  openGraph: {
+    title: "typus — The Agent That Grows With You",
+    description: "An intelligent AI agent powered by small language models with human-in-the-loop mediation.",
+    type: "website",
+  },
 };
 
 export default function RootLayout({
@@ -23,9 +29,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning className="dark">
+    <html lang="en" suppressHydrationWarning>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
+        className={`${geistSans.variable} ${geistMono.variable} antialiased overflow-x-hidden`}
       >
         {children}
       </body>
